@@ -48,7 +48,11 @@ def sha256(path: Path) -> str:
 
 def run(cmd: list[str], *, cwd: Path | None = None, check: bool = True) -> subprocess.CompletedProcess[str]:
     print("$", " ".join(str(x) for x in cmd), flush=True)
-    return subprocess.run(cmd, cwd=cwd, text=True, check=check, capture_output=True)
+    result = subprocess.run(cmd, cwd=cwd, text=True, check=False, capture_output=True)
+    if check and result.returncode:
+        detail = (result.stderr or result.stdout or "command failed").strip()
+        raise DeployError(f"命令失败（{result.returncode}）：{' '.join(cmd)}\n{detail}")
+    return result
 
 
 def git(path: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
