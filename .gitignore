@@ -1,0 +1,50 @@
+# Python and test artifacts
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+build/
+dist/
+*.egg-info/
+
+# Environments and local configuration
+.venv/
+venv/
+env/
+.env
+.env.*
+*.pem
+*.key
+credentials*.json
+secrets*.yaml
+secrets*.yml
+
+# Models, datasets, run outputs, and evaluation artifacts
+/checkpoints/
+/models/
+/weights/
+/datasets/
+/data/
+/outputs/
+/logs/
+/eval_logs/
+/eval_checkpoints/
+/wandb/
+*.safetensors
+*.pt
+*.pth
+*.ckpt
+*.mp4
+*.mkv
+*.avi
+*.zip
+*.rar
+*.tar
+*.tar.gz
+
+# Editor and OS files
+.DS_Store
+.idea/
+.vscode/

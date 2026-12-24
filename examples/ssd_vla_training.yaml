@@ -1,0 +1,36 @@
+backbone_config: configs/backbones/ssd_vl.yaml
+method_config: configs/methods/ssd_vla.yaml
+name: ssd_vla_example
+rlds:
+  dataset_name: ${SSD_VLA_DATASET_NAME}
+  root: ${SSD_VLA_DATA_ROOT}
+training:
+  action_contract: robotwin_aloha_recorded_eef_adjacent_xyz_rotvec_absolute_gripper
+  batch_size: 4
+  grad_accumulation_steps: 8
+  gradient_checkpointing: true
+  image_aug: true
+  learning_rate: 0.0001
+  vision_learning_rate: 0.00001
+  lora_rank: 32
+  lr_warmup_steps: 0
+  max_steps: 10000
+  merge_lora_during_training: false
+  num_images_in_input: 3
+  run_id_override: ssd_vla_example
+  run_root: ${SSD_VLA_OUTPUT_ROOT}/ssd_vla_example/seed42
+  save_freq: 1000
+  save_latest_checkpoint_only: false
+  save_total_limit: 2
+  seed: 42
+  shuffle_buffer_size: 1024
+  train_new_action_tokens: false
+  use_proprio: true
+  vision_finetune_mode: full
+  attention_implementation: sdpa
+  log_freq: 10
+runtime:
+  world_size: 1
+  global_batch_size: 32
+  from_scratch: true
+  dataset_protocol: user_defined

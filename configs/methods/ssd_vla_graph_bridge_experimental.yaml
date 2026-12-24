@@ -1,0 +1,29 @@
+name: ssd_vla_graph_bridge_experimental
+objective: native_soft_feedback
+action_space: eef_adjacent_xyz_rotvec_absolute_gripper_14d
+horizon: 25
+feedback: self_refinement
+locality_weight: 0.1
+action_loss_weight: 1.0
+epsilon: 1.0e-06
+translation_still_threshold_m: 0.0
+rotation_still_threshold_rad: 0.0
+statistics_path: ${SSD_VLA_DATA_ROOT}/train_statistics.json
+manifest_path: ${SSD_VLA_DATA_ROOT}/split_manifest.json
+protocol: mask_free_graph_bridge
+full_mask_ratio: 0.0
+noise_condition:
+  time_embedding: adjacent_native_digits
+  time_convention: 1_prior_0_clean
+validation:
+  anchors_per_episode: 3
+  calls: 10
+  seed: 912
+refinement:
+  path: symmetric_graph_heat_bayes_bridge
+  calls: 10
+  spectral_gap_rate: 8.0
+  terminal_prior: uniform_valid_field
+  time_grid: uniform_11_inclusive
+  reverse: plugin_bayes_bridge
+  loss: all_field_soft_ce_plus_normalized_action_mse

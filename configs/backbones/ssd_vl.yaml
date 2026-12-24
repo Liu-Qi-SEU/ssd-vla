@@ -1,0 +1,6 @@
+name: dream_vl_7b
+root: ${DREAM_VLX_ROOT}/vla
+checkpoint: ${DREAM_VL_CHECKPOINT}
+upstream_commit: a72fa4106eae97a923b531342fb692742809782f
+dtype: bfloat16
+loader: official_dream_vlx
