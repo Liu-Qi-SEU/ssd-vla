@@ -13,6 +13,16 @@ The model and trajectory repositories are populated incrementally. The main pack
 
 See [the evaluation scope](docs/evaluation_scope.md) for the 17 OOD reporting groups and metric definitions, and [the simulation guide](simulation/README.md) for task definitions, the final Comb10 prompts and paired evaluation, and the current integration limits.
 
+## One-command deployment
+
+For a company workstation, start with [deployment/README.md](deployment/README.md). After installing a CUDA-compatible PyTorch, the online path is:
+
+\`\`\`bash
+./deploy.sh --task comb10 --step 10000 --download --serve
+\`\`\`
+
+The script locks the external Dream-VLX revision, applies the checked integration patch, downloads the selected ModelScope files and verifies every SHA-256 before starting. Use the offline check mode on an intranet workstation after copying the repository, data/, and the pinned external checkouts. The policy-only option checks the policy service without requiring the RoboTwin simulator checkout.
+
 ## Method
 
 The main recipe is [`configs/methods/ssd_vla.yaml`](configs/methods/ssd_vla.yaml). It predicts a 25-step dual-arm action chunk using per-field distributions over the backbone's existing tokens, then maps those distributions to continuous actions. The main training path uses two model calls: a fully masked first pass followed by a graph-heat-kernel-corrupted soft action distribution and a supervised second pass. Details and the experimental variants are in [`docs/ssd_vla_method.md`](docs/ssd_vla_method.md).
