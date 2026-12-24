@@ -1,0 +1,9 @@
+id: task1_held_on_shelf_inactive_tcp5cm_gripper_free_stable125_v1
+max_inactive_tcp_displacement_m: 0.05
+require_active_gripper_open: false
+stable_physics_steps: 125
+require_support_contact: true
+min_upright_axis_z_exclusive: 0.94
+max_target_step_displacement_m_exclusive: 0.0002
+max_inactive_object_displacement_m_exclusive: 0.025
+require_inactive_gripper_contact: true

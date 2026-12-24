@@ -1,0 +1,17 @@
+scene:
+  held_cup_abs_x_m: 0.18
+  receiver_abs_x_m: 0.12
+  held_cup_y_m: -0.02
+  row_y_m: 0.1
+  cabinet_abs_x_m: 0.115
+  position_jitter_m: 0.002
+  stack_release_bottom_above_receiver_m: 0.07
+  door_opening_m: 0.08
+  min_door_opening_m: 0.06
+  stable_steps: 125
+  inactive_tcp_tolerance_m: 0.01
+  max_cup_tilt_degrees: 8
+  max_wrist_rotation_degrees: 3
+  cabinet_motion_mode: direct_closed_handle_push_v5
+  handle_tip_z_offset_m: 0.035
+  handle_front_clearance_m: 0.01

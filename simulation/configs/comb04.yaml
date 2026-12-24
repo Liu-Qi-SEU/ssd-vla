@@ -1,0 +1,172 @@
+bottle_contact_cycle: true
+camera:
+  collect_head_camera: true
+  collect_wrist_camera: true
+  head_camera_type: D435
+  wrist_camera_type: D435
+clear_cache_freq: 1
+collect_data: true
+custom_camera_calibration:
+  calibration_status: validated_fixed_camera
+  head_forward: &id001
+  - 0.0
+  - 0.9333456062030595
+  - -0.3589790793088691
+  head_fovy_degrees: 46
+  head_left: &id002
+  - -1.0
+  - 0.0
+  - 0.0
+  head_position: &id003
+  - 0.0
+  - -0.5
+  - 1.05
+  wrist_axis: fixed physical mount toward own TCP; independent of target label
+  wrist_fovy_degrees: 60
+data_type:
+  actor_segmentation: false
+  depth: false
+  endpose: true
+  mesh_segmentation: false
+  observer: false
+  pointcloud: false
+  qpos: true
+  rgb: true
+  third_view: false
+domain_randomization:
+  clean_background_rate: 1
+  cluttered_table: false
+  crazy_random_light_rate: 0
+  random_background: false
+  random_head_camera_dis: 0
+  random_light: false
+  random_table_height: 0
+dual_arm_embodied: true
+embodiment:
+- aloha-agilex
+embodiment_name: aloha-agilex
+episode_num: 100
+eval_instruction: seen
+eval_video_log: true
+initial_robot_fraction_limit: 0.05
+language_num: 8
+left_embodiment_config: &id004
+  arm_joints_name:
+  - - fl_joint1
+    - fl_joint2
+    - fl_joint3
+    - fl_joint4
+    - fl_joint5
+    - fl_joint6
+  - - fr_joint1
+    - fr_joint2
+    - fr_joint3
+    - fr_joint4
+    - fr_joint5
+    - fr_joint6
+  delta_matrix:
+  - - 1
+    - 0
+    - 0
+  - - 0
+    - 1
+    - 0
+  - - 0
+    - 0
+    - 1
+  dual_arm: true
+  ee_joints:
+  - fl_joint6
+  - fr_joint6
+  global_trans_matrix:
+  - - 1
+    - 0
+    - 0
+  - - 0
+    - -1
+    - 0
+  - - 0
+    - 0
+    - -1
+  grasp_perfect_direction:
+  - front_right
+  - front_left
+  gripper_bias: 0.12
+  gripper_damping: 200
+  gripper_name:
+  - base: fl_joint7
+    mimic:
+    - - fl_joint8
+      - 1.0
+      - 0.0
+  - base: fr_joint7
+    mimic:
+    - - fr_joint8
+      - 1.0
+      - 0.0
+  gripper_scale:
+  - -0.01
+  - 0.045
+  gripper_stiffness: 1000
+  homestate:
+  - - 0
+    - 0
+    - 0
+    - 0
+    - 0
+    - 0
+  - - 0
+    - 0
+    - 0
+    - 0
+    - 0
+    - 0
+  joint_damping: 200
+  joint_stiffness: 1000
+  move_group:
+  - fl_link6
+  - fr_link6
+  planner: curobo
+  robot_pose:
+  - - 0
+    - -0.65
+    - 0.0
+    - 0.707
+    - 0
+    - 0
+    - 0.707
+  rotate_lim:
+  - 0
+  - 1
+  srdf_path: ./srdf/arx5_description_isaac.srdf
+  static_camera_list:
+  - forward: *id001
+    left: *id002
+    name: head_camera
+    position: *id003
+    type: D435
+  - forward:
+    - 0
+    - 1
+    - -0.1
+    left:
+    - -1
+    - 0
+    - 0
+    name: front_camera
+    position:
+    - 0
+    - -0.45
+    - 0.85
+    type: D435
+  urdf_path: ./urdf/arx5_description_isaac.urdf
+left_robot_file: '${ROBOTWIN_ROOT}/assets/embodiments/aloha-agilex'
+pcd_crop: true
+pcd_down_sample_num: 1024
+render_freq: 0
+right_embodiment_config: *id004
+right_robot_file: '${ROBOTWIN_ROOT}/assets/embodiments/aloha-agilex'
+save_freq: 15
+task_config: 04_initial_state_cola_two_bottle_test_100
+task_name: pick_cola_on_plate_test
+use_seed: false

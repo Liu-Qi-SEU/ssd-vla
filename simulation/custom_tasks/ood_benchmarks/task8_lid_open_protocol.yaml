@@ -1,0 +1,11 @@
+id: task8_lid_open_gap3cm_event_v1
+minimum_opening_gap_m: 0.03
+lid_seam_height_m: 0.1575
+mouth_radius_m: 0.055
+lid_underside_radius_m: 0.0618
+success_latched: true
+require_gripper_contact: false
+require_lid_upright: false
+require_inactive_arm_still: false
+require_drawer_untouched: false
+required_stable_physics_steps: 0

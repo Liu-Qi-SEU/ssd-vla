@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""Download and verify SSD-VLA files without loading model tensors."""
+import argparse
+import hashlib
+import json
+import os
+import shutil
+import tarfile
+from pathlib import Path
+
+LOCKS = Path(__file__).resolve().parents[1] / 'configs/distribution'
+BASE_REV = 'd7f77982f5511ff8abffd90e436b2813a4feb414'
+TASKS = [f'comb{i:02d}' for i in range(1, 11)]
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with path.open('rb') as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def checked(path, expected):
+    if not path.is_file() or sha256(path) != expected:
+        raise ValueError(f'Missing or wrong SHA-256: {path}')
+
+
+def fetch(root, repo, tasks, args):
+    name = repo.split('/')[-1]
+    dataset = name in ('SSD-VLA-RoboTwin', 'SSD-VLA-Trajectories')
+    for line in (LOCKS / (name + '.sha256')).read_text().splitlines():
+        expected, key = line.split('  ', 1)
+        top = key.split('/')[0]
+        if top in TASKS and top not in tasks:
+            continue
+        if name == 'SSD-VLA-Trajectories' and key.endswith('raw.tar') and not args.raw:
+            continue
+        path = root / key
+        if not path.is_file() and not args.offline:
+            from modelscope.hub.file_download import dataset_file_download, model_file_download
+            download = dataset_file_download if dataset else model_file_download
+            download(repo, key, revision=BASE_REV if name == 'Dream-VL-7B' else 'master', local_dir=str(root))
+        checked(path, expected)
+    print(f'Checks passed: {root}')
+
+
+def materialize(folder, base, backend):
+    deps = json.loads((folder / 'dependencies.json').read_text())
+    for kind, root in [('base', base), ('dream_vlx', backend)]:
+        for name, expected in deps[kind].items():
+            src = root / name
+            checked(src, expected)
+            dst = folder / src.name
+            if not dst.exists():
+                shutil.copyfile(src, dst)
+            checked(dst, expected)
+    print(f'Checkpoint ready: {folder}')
+
+
+def unpack(root):
+    files = json.loads((root / 'overlay.json').read_text())
+    with tarfile.open(root / 'overlay.tar', 'r:') as tar:
+        for member in tar:
+            path = root / member.name
+            if not member.isfile() or not path.resolve().is_relative_to(root.resolve()):
+                raise ValueError(member.name)
+            expected = files.pop(member.name)
+            if not path.exists():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with tar.extractfile(member) as src, path.open('xb') as dst:
+                    shutil.copyfileobj(src, dst)
+            checked(path, expected)
+    if files:
+        raise ValueError('Incomplete overlay')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--task', choices=TASKS + ['all'], default='all')
+    parser.add_argument('--root', type=Path, default=Path('data'))
+    parser.add_argument('--base', type=Path, help='Existing base model or download destination')
+    parser.add_argument('--backend', type=Path, default=os.getenv('DREAM_VLX_ROOT'))
+    parser.add_argument('--offline', action='store_true', help='Verify existing files without networking')
+    for flag in ['models', 'simulation', 'training', 'raw', 'all']:
+        parser.add_argument('--' + flag, action='store_true')
+    args = parser.parse_args()
+    tasks = TASKS if args.task == 'all' else [args.task]
+    if not any((args.models, args.simulation, args.training, args.raw, args.all)):
+        parser.error('Select --models, --simulation, --training, --raw or --all')
+    if args.all or args.models:
+        if not args.backend:
+            parser.error('Set DREAM_VLX_ROOT or --backend to the Dream-VLX checkout')
+        base = args.base or args.root / 'Dream-VL-7B'
+        fetch(base, 'Dream-org/Dream-VL-7B', tasks, args)
+        root = args.root / 'SSD-VLA-Comb'
+        fetch(root, 'Shuqiliu/SSD-VLA-Comb', tasks, args)
+        for task in tasks:
+            materialize(root / task / 'step10000', base, args.backend)
+    if args.simulation or args.all:
+        root = args.root / 'SSD-VLA-RoboTwin'
+        fetch(root, 'Shuqiliu/SSD-VLA-RoboTwin', tasks, args)
+        unpack(root)
+    if args.raw or args.training or args.all:
+        args.raw = args.raw or args.all
+        fetch(args.root / 'SSD-VLA-Trajectories', 'Shuqiliu/SSD-VLA-Trajectories', tasks, args)
+
+
+if __name__ == '__main__':
+    main()

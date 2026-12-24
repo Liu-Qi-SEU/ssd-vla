@@ -1,4 +1,5 @@
 """SSD-VLA graph geometry, train/inference agreement and checkpoint contracts."""
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -288,9 +289,7 @@ def test_ddp_noise_forward_counts_and_updates_agree(tmp_path):
 
 def test_official_outer_trainer_recognizes_v7_optimizer_and_validation_path():
     import ast
-    backend = ROOT.parent / 'external/Dream-VLX-Native/vla/vla-scripts/finetune_dream.py'
-    if not backend.is_file():
-        pytest.skip("Dream-VLX backend source is not included in this repository")
+    backend = Path(os.environ.get('DREAM_VLX_ROOT', ROOT.parent / 'external/Dream-VLX-Native')) / 'vla/vla-scripts/finetune_dream.py'
     if not backend.is_file():
         pytest.skip("Dream-VLX backend source is not included in this repository")
     tree = ast.parse(backend.read_text())

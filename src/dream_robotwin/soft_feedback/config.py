@@ -1,5 +1,6 @@
 """Strict experiment identity, including train-only statistics and split provenance."""
 import hashlib
+from collections import Counter
 import json
 import math
 import os
@@ -205,7 +206,6 @@ def method_identity(config):
 
 
 def validate_task3_held_manifest(manifest, components):
-    from collections import Counter
     rows = manifest['episodes']
     combinations = {('spoon', 'holder'), ('spoon', 'bowl'), ('knife', 'bowl')}
     if (manifest.get('task_mode') != 'alternating_single_arm'
@@ -406,7 +406,6 @@ def load_method(path):
     elif comb10_all100:
         validate_comb10_manifest(manifest)
     elif task8_all100:
-        from collections import Counter
         task8_version, task8_directory = task8_versions[manifest['training_protocol']]
         rows = manifest['episodes']
         expected = {(target, side): 25 for target in ('bin', 'drawer') for side in (True, False)}
@@ -424,7 +423,6 @@ def load_method(path):
     elif task3_all150:
         validate_task3_held_manifest(manifest, components)
     elif task6_all150:
-        from collections import Counter
         rows = manifest['episodes']
         combinations = {('cup', 'shelf'), ('cup', 'food_tray'), ('bowl', 'shelf')}
         if (len(rows) != 150 or manifest['val'] or len(components) != 3
@@ -518,6 +516,16 @@ def load_method(path):
         raise ValueError('all50 requires exactly the complete 50-episode union and no components')
     expected_train, expected_val = ((300, 0) if pick_mug_bottle_all300 else (100, 0) if task8_all100 or comb10_all100 else (120, 0) if task1_held else (52, 0) if piper_all52 else (150, 0) if task3_all150 or task5_all150 or task6_all150 else (500, 0) if libero_goal10 else (300, 0) if cotrain_all50 else (50, 0) if all50 else
                                    (45 * max(1, len(components)), 5 * max(1, len(components))))
+    if manifest.get('training_protocol') == 'task7_empty_top_all60_no_holdout_v1':
+        rows = manifest['episodes']
+        quotas = {f'{color}_{arm}': 15 for color in ('red', 'blue') for arm in ('left', 'right')}
+        if (components or manifest.get('empty_top') is not True or len(rows) != 60
+                or manifest.get('task_mode') != 'alternating_single_arm'
+                or manifest.get('target_arm_quotas') != quotas
+                or set(manifest['train']) != {row['id'] for row in rows}
+                or Counter(f"{row['target']}_{row['active_arm']}" for row in rows) != quotas):
+            raise ValueError('Comb07 requires 15 empty-top demonstrations per color and arm')
+        expected_train, expected_val = 60, 0
     if (len(set(manifest["train"])) != expected_train or len(set(manifest["val"])) != expected_val
             or len(manifest["train"]) != expected_train or len(manifest["val"]) != expected_val
             or set(manifest["train"]) & set(manifest["val"])

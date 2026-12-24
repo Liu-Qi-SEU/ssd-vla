@@ -1,0 +1,2075 @@
+diff --git a/vla/dreamvla/modeling_dreamvl.py b/vla/dreamvla/modeling_dreamvl.py
+index 853a3e4..78023ac 100644
+--- a/vla/dreamvla/modeling_dreamvl.py
++++ b/vla/dreamvla/modeling_dreamvl.py
+@@ -609,10 +609,10 @@ class DreamVLSdpaAttention(DreamVLAttention):
+             value_states = value_states.contiguous()
+             
+-            if isinstance(attention_mask, torch.Tensor) and len(attention_mask.shape) == 2:
+-                # attention_mask is of shape [B, N], here broadcast to [B, 1, N, N]
+-                attention_mask = torch.logical_and(
+-                    attention_mask.unsqueeze(1).unsqueeze(-2),
+-                    attention_mask.unsqueeze(1).unsqueeze(-1),
+-                )
++        if isinstance(attention_mask, torch.Tensor) and len(attention_mask.shape) == 2:
++            # Broadcast padding masks on CPU as well as CUDA; SDPA expects bool/float.
++            attention_mask = torch.logical_and(
++                attention_mask.unsqueeze(1).unsqueeze(-2),
++                attention_mask.unsqueeze(1).unsqueeze(-1),
++            )
+         # We dispatch to SDPA's Flash Attention or Efficient kernels via this `is_causal` if statement instead of an inline conditional assignment
+         # in SDPA to support both torch.compile's dynamic shapes and full graph options. An inline conditional prevents dynamic shapes from compiling.
+@@ -1655,8 +1655,11 @@ class DreamVLModel(DreamVLGenerationMixin, DreamVLPreTrainedModel):
+         cache_position: Optional[torch.LongTensor] = None,
+         num_logits_to_keep: int = 0,
++        logits_positions: Optional[torch.LongTensor] = None,
++        logits_token_ids: Optional[torch.LongTensor] = None,
+         proprio=None,
+         proprio_projector=None,
+         all_actions_mask=None,
+         noisy_action_features=None,
++        block_ids=None,
+         timestep_embeddings=None,
+         use_film: bool = False,
+@@ -1767,5 +1770,22 @@ class DreamVLModel(DreamVLGenerationMixin, DreamVLPreTrainedModel):
+                 (torch.ones((attention_mask.shape[0], 1), device=attention_mask.device, dtype=attention_mask.dtype), attention_mask), dim=1
+             )
+-        position_ids = attention_mask.cumsum(dim=1)
++        if block_ids is not None:
++            if attention_mask.ndim != 2:
++                raise ValueError('Block attention requires token-aligned 2D attention and block IDs')
++            block_ids = torch.cat((torch.zeros_like(block_ids[:, :1]), block_ids), dim=1) \
++                if proprio_projector is not None and proprio is not None else block_ids
++            if block_ids.shape != attention_mask.shape:
++                raise ValueError('Block attention IDs do not match the model token sequence')
++            token_attention_mask = attention_mask.bool()
++            query_block = block_ids.unsqueeze(2)
++            key_block = block_ids.unsqueeze(1)
++            valid_key = token_attention_mask & (block_ids >= 0)
++            block_attention = (key_block <= query_block) & valid_key.unsqueeze(1)
++            invalid_query = ~(token_attention_mask & (block_ids >= 0))
++            if invalid_query.any():
++                diagonal = torch.eye(block_ids.shape[1], dtype=torch.bool, device=block_ids.device)[None]
++                block_attention |= diagonal & invalid_query.unsqueeze(-1)
++            attention_mask = block_attention.unsqueeze(1)
++        position_ids = (attention_mask if attention_mask.ndim == 2 else token_attention_mask).long().cumsum(dim=1)
+         outputs = self.model(
+             attention_mask=attention_mask,
+@@ -1791,5 +1811,20 @@ class DreamVLModel(DreamVLGenerationMixin, DreamVLPreTrainedModel):
+             
+         # Only compute necessary logits, and do not upcast them to float if we are not computing the loss
+-        logits = self.lm_head(hidden_states[:, -num_logits_to_keep:, :])
++        head_states = hidden_states[:, -num_logits_to_keep:, :]
++        if logits_positions is not None:
++            if num_logits_to_keep or labels is not None:
++                raise ValueError("Selected logit positions require full hidden states and an external loss")
++            head_states = hidden_states.gather(
++                1, logits_positions[..., None].expand(-1, -1, hidden_states.shape[-1])
++            )
++        if logits_token_ids is None:
++            logits = self.lm_head(head_states)
++        else:
++            # Native-digit D3PM: exactly the existing LM-head rows, no new head.
++            # Avoid allocating [B, sequence, full_vocab] for a 1050-digit action tape.
++            if labels is not None or not isinstance(self.lm_head, nn.Linear):
++                raise ValueError("Selected vocabulary logits require an unwrapped linear LM head and external loss")
++            bias = None if self.lm_head.bias is None else self.lm_head.bias[logits_token_ids]
++            logits = F.linear(head_states, self.lm_head.weight[logits_token_ids], bias)
+ 
+         loss = None
+@@ -2192,4 +2227,38 @@ class DreamVLAForActionPrediction(DreamVLModel):
+         # Return final actions
+         return curr_noisy_actions.float().cpu().detach().numpy(), actions_hidden_states
++
++    def _tweedie_prediction(
++        self, input_ids, all_actions_mask, action_head, noisy_action_projector,
++        action_dim, action_chunk, steps=10, **kwargs,
++    ):
++        """E0 categorical sampler through Dream's existing action-token slots."""
++        from prismatic.models.tweedie_action_head import categorical_feedback, decode_tokens
++
++        if steps < 1:
++            raise ValueError("Tweedie sampling steps must be positive")
++        batch_size = input_ids.shape[0]
++        if batch_size != 1:
++            raise ValueError("Dream predict_action currently supports batch size 1")
++        dtype = next(action_head.parameters()).dtype
++        noise = torch.randn(
++            batch_size, action_chunk * action_dim, action_head.bins,
++            device=input_ids.device, dtype=torch.float32,
++        )
++        categorical = noise
++        for step in range(steps):
++            time = torch.full((batch_size,), 1.0 - step / steps, device=input_ids.device, dtype=torch.float32)
++            timestep_embeddings = action_head.time_encoder(time).to(dtype).unsqueeze(1)
++            noisy_features = noisy_action_projector(categorical)
++            output = self(
++                input_ids=input_ids, noisy_action_features=noisy_features,
++                all_actions_mask=all_actions_mask, timestep_embeddings=timestep_embeddings,
++                return_dict=True, **kwargs,
++            )
++            hidden = output.hidden_states[:, :-1, :][:, -(action_chunk * action_dim + 2):-2, :]
++            logits = action_head(hidden)
++            predicted_ids = logits.argmax(dim=-1)
++            categorical = categorical_feedback(predicted_ids, noise, action_head.bins)
++        normalized = decode_tokens(predicted_ids, action_head.bins).reshape(action_chunk, action_dim)
++        return normalized.cpu().numpy(), hidden
+     
+ 
+@@ -2224,4 +2293,5 @@ class DreamVLAForActionPrediction(DreamVLModel):
+             use_discrete_diffusion=False,
+             use_flow_matching=False,
++            use_tweedie=False,
+             **kwargs: str
+     ) -> np.ndarray:
+@@ -2263,5 +2333,16 @@ class DreamVLAForActionPrediction(DreamVLModel):
+         # Use diffusion if provided, otherwise use regression or discrete prediction
+         use_diffusion = noisy_action_projector is not None and hasattr(action_head, "noise_scheduler")
+-        if use_flow_matching:
++        if use_tweedie:
++            normalized_actions, actions_hidden_states = self._tweedie_prediction(
++                input_ids=input_ids,
++                attention_mask=attention_mask,
++                all_actions_mask=all_actions_mask,
++                action_head=action_head,
++                noisy_action_projector=noisy_action_projector,
++                action_dim=action_dim,
++                action_chunk=action_chunk,
++                **kwargs
++            )
++        elif use_flow_matching:
+             # Run diffusion-based prediction
+             normalized_actions, actions_hidden_states = self._flow_matching_prediction(
+@@ -2348,13 +2429,24 @@ class DreamVLAForActionPrediction(DreamVLModel):
+     def _unnormalize_actions(self, normalized_actions, unnorm_key=None):
+         """Unnormalize actions using dataset statistics"""
++        # Match the training loader and the existing Prismatic decoder in
++        # prismatic/extern/hf/modeling_prismatic.py. ALOHA uses min/max;
++        # decoding those values with q01/q99 adds a bias even to zero motion.
++        from prismatic.vla.constants import ACTION_PROPRIO_NORMALIZATION_TYPE, NormalizationType
++
+         action_norm_stats = self.get_action_stats(unnorm_key)
+-        mask = action_norm_stats.get("mask", np.ones_like(action_norm_stats["q01"], dtype=bool))
+-        action_high, action_low = np.array(action_norm_stats["q99"]), np.array(action_norm_stats["q01"])
++        if ACTION_PROPRIO_NORMALIZATION_TYPE == NormalizationType.BOUNDS:
++            mask = action_norm_stats.get("mask", np.ones_like(action_norm_stats["min"], dtype=bool))
++            action_high, action_low = np.array(action_norm_stats["max"]), np.array(action_norm_stats["min"])
++        elif ACTION_PROPRIO_NORMALIZATION_TYPE == NormalizationType.BOUNDS_Q99:
++            mask = action_norm_stats.get("mask", np.ones_like(action_norm_stats["q01"], dtype=bool))
++            action_high, action_low = np.array(action_norm_stats["q99"]), np.array(action_norm_stats["q01"])
++        else:
++            raise ValueError("Unsupported action/proprio normalization type detected!")
+ 
+         actions = np.where(
+             mask,
+-            0.5 * (normalized_actions + 1) * (action_high - action_low + 1e-8) + action_low,
++            0.5 * (normalized_actions + 1) * (action_high - action_low) + action_low,
+             normalized_actions,
+         )
+ 
+-        return actions
+\ No newline at end of file
++        return actions
+diff --git a/vla/experiments/robot/openvla_utils.py b/vla/experiments/robot/openvla_utils.py
+index 0402fdc..c85d5e8 100644
+--- a/vla/experiments/robot/openvla_utils.py
++++ b/vla/experiments/robot/openvla_utils.py
+@@ -448,7 +448,9 @@ def get_noisy_action_projector(cfg: Any, llm_dim: int) -> NoisyActionProjector:
+     """
+     # Initialize projector and move to device
+-    noisy_action_projector = NoisyActionProjector(
+-        llm_dim=llm_dim,
+-    ).to(DEVICE)
++    if getattr(cfg, "use_tweedie", False):
++        from prismatic.models.tweedie_action_head import TweedieActionProjector
++        noisy_action_projector = TweedieActionProjector(llm_dim, cfg.tweedie_bins)
++    else:
++        noisy_action_projector = NoisyActionProjector(llm_dim=llm_dim)
+     noisy_action_projector = noisy_action_projector.to(torch.bfloat16).to(DEVICE)
+     noisy_action_projector.eval()
+@@ -479,5 +481,8 @@ def get_action_head(cfg: Any, llm_dim: int) -> Union[L1RegressionActionHead, Dif
+ 
+     # Initialize appropriate action head based on configuration
+-    if cfg.use_l1_regression:
++    if getattr(cfg, "use_tweedie", False):
++        from prismatic.models.tweedie_action_head import TweedieActionHead
++        action_head = TweedieActionHead(input_dim=llm_dim, bins=cfg.tweedie_bins)
++    elif cfg.use_l1_regression:
+         action_head = L1RegressionActionHead(input_dim=llm_dim, hidden_dim=llm_dim, action_dim=ACTION_DIM)
+     elif cfg.use_diffusion:
+@@ -674,15 +679,12 @@ def normalize_proprio(proprio: np.ndarray, norm_stats: Dict[str, Any]) -> np.nda
+         raise ValueError("Unsupported action/proprio normalization type detected!")
+ 
+-    normalized_proprio = np.clip(
+-        np.where(
+-            mask,
+-            2 * (proprio - proprio_low) / (proprio_high - proprio_low + 1e-8) - 1,
+-            proprio,
+-        ),
+-        a_min=-1.0,
+-        a_max=1.0,
+-    )
+-
+-    return normalized_proprio
++    # Match normalize_action_and_proprio in the RLDS training loader:
++    # use the same denominator, preserve masked-out dimensions, and map
++    # constant normalized dimensions to zero (not -1 for a fixed open gripper).
++    mask = np.asarray(mask, dtype=bool)
++    scaled = 2 * (proprio - proprio_low) / np.maximum(proprio_high - proprio_low, 1e-8) - 1
++    normalized_proprio = np.where(mask, np.clip(scaled, -1.0, 1.0), proprio)
++    constant = np.logical_and(mask, np.asarray(norm_stats["min"]) == np.asarray(norm_stats["max"]))
++    return np.where(constant, 0.0, normalized_proprio)
+ 
+ 
+diff --git a/vla/prismatic/models/action_heads.py b/vla/prismatic/models/action_heads.py
+index 46118e4..4c9c751 100644
+--- a/vla/prismatic/models/action_heads.py
++++ b/vla/prismatic/models/action_heads.py
+@@ -307,2 +307,6 @@ class FlowMatchingActionHead(nn.Module):
+         noise_pred = self.flow_predictor(rearranged_actions_hidden_states)
+         return noise_pred
++
++    def forward(self, actions_hidden_states):
++        """Predict velocity through the module call intercepted by DDP."""
++        return self.predict_velocity(actions_hidden_states)
+diff --git a/vla/prismatic/training/checkpointing.py b/vla/prismatic/training/checkpointing.py
+new file mode 100644
+index 0000000..ae1ac5a
+--- /dev/null
++++ b/vla/prismatic/training/checkpointing.py
+@@ -0,0 +1,297 @@
++"""Local Dream extension: optimizer, scheduler, rank RNG and RLDS iterator state.
++
++Checkpoint directories are published atomically by the trainer only after every
++rank has saved. All torch state files are trusted, locally produced checkpoints.
++"""
++
++import hashlib
++import json
++import random
++from importlib.metadata import version, PackageNotFoundError
++from pathlib import Path
++
++import numpy as np
++import torch
++
++
++FORMAT_VERSION = 1
++MANIFEST = "training_state.json"
++
++
++def statistics_sha256(statistics):
++    """Hash statistics independently of NumPy/list representation details."""
++    def normalize(value):
++        if isinstance(value, dict):
++            return {str(key): normalize(item) for key, item in sorted(value.items(), key=lambda pair: str(pair[0]))}
++        if isinstance(value, (list, tuple)):
++            return [normalize(item) for item in value]
++        if hasattr(value, "tolist"):
++            return normalize(value.tolist())
++        if hasattr(value, "item"):
++            return normalize(value.item())
++        return value
++
++    payload = json.dumps(normalize(statistics), sort_keys=True, separators=(",", ":"))
++    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
++
++
++def capture_rng_state():
++    state = {
++        "python": random.getstate(),
++        "numpy": np.random.get_state(),
++        "torch": torch.get_rng_state(),
++    }
++    if torch.cuda.is_available():
++        state["cuda"] = torch.cuda.get_rng_state()
++    return state
++
++
++def restore_rng_state(state):
++    random.setstate(state["python"])
++    np.random.set_state(state["numpy"])
++    torch.set_rng_state(state["torch"])
++    if "cuda" in state:
++        if not torch.cuda.is_available():
++            raise ValueError("CUDA checkpoint requires a CUDA training process")
++        torch.cuda.set_rng_state(state["cuda"])
++
++
++def training_signature(cfg, dataset, world_size):
++    # max_steps, output/log paths and save cadence may change on resume.
++    # Everything affecting gradients or data order must remain compatible.
++    fields = (
++        "dataset_name", "batch_size", "grad_accumulation_steps", "learning_rate",
++        "lr_warmup_steps", "num_steps_before_decay", "shuffle_buffer_size",
++        "rlds_cpu_threads", "seed", "image_aug", "num_images_in_input", "use_proprio",
++        "use_l1_regression", "use_diffusion", "use_flow_matching", "use_discrete_diffusion",
++        "use_tweedie", "tweedie_bins", "num_diffusion_steps_train", "use_film",
++        "full_mask_ratio", "reweighting", "lora_rank", "lora_dropout",
++        "train_new_action_tokens", "gradient_checkpointing", "use_val_set",
++    )
++    result = {name: getattr(cfg, name) for name in fields}
++    if getattr(cfg, "attention_implementation", "flash_attention_2") != "flash_attention_2":
++        result["attention_implementation"] = cfg.attention_implementation
++    # Omit legacy defaults so old LoRA-only training states still resume exactly.
++    if getattr(cfg, "vision_finetune_mode", "lora") != "lora":
++        result["vision_finetune_mode"] = cfg.vision_finetune_mode
++        result["vision_learning_rate"] = cfg.vision_learning_rate
++    if getattr(cfg, "decimal_d3pm_config", None):
++        from dream_robotwin.d3pm.runtime import read_method, method_identity
++        result["decimal_d3pm"] = method_identity(
++            cfg._decimal_d3pm_method if hasattr(cfg, "_decimal_d3pm_method") else read_method(cfg.decimal_d3pm_config)
++        )
++    if getattr(cfg, "soft_feedback_config", None):
++        from dream_robotwin.soft_feedback.config import load_method, method_identity
++        result["soft_feedback"] = method_identity(
++            cfg._soft_feedback_method if hasattr(cfg, "_soft_feedback_method") else load_method(cfg.soft_feedback_config)
++        )
++    result["world_size"] = world_size
++    result["base_model"] = Path(cfg.vla_path).name
++    result["dataset_samples"] = len(dataset)
++    result["statistics_sha256"] = statistics_sha256(dataset.dataset_statistics)
++    result["packages"] = {}
++    for name in ("torch", "tensorflow", "transformers", "peft"):
++        try:
++            result["packages"][name] = version(name)
++        except PackageNotFoundError:
++            if name != "tensorflow":
++                raise
++            result["packages"][name] = version("tensorflow-cpu")
++    return result
++
++
++def save_rank_state(directory, *, optimizer, scheduler, dataset, signature,
++                    global_step, batches_seen, epoch_checkpoint_saved, rank, world_size):
++    directory = Path(directory)
++    rng = capture_rng_state()
++    dataset.save_iterator(directory / f"data_rank_{rank}")
++    torch.save({
++        "rng": rng, "rank": rank, "global_step": global_step,
++        "data_seed": getattr(dataset, "checkpoint_seed", None),
++    }, directory / f"rank_{rank}.pt")
++    if rank == 0:
++        torch.save({
++            "format_version": FORMAT_VERSION,
++            "global_step": global_step,
++            "batches_seen": batches_seen,
++            "epoch_checkpoint_saved": epoch_checkpoint_saved,
++            "world_size": world_size,
++            "signature": signature,
++            "optimizer": optimizer.state_dict(),
++            "scheduler": scheduler.state_dict(),
++        }, directory / "training_state.pt")
++    # Saving must not advance the training RNG, including optional model merge.
++    restore_rng_state(rng)
++
++
++def publish_manifest(directory, *, global_step, world_size):
++    directory = Path(directory)
++    expected = ["training_state.pt"]
++    for rank in range(world_size):
++        expected.extend([f"rank_{rank}.pt", f"data_rank_{rank}.index"])
++        data_files = sorted(directory.glob(f"data_rank_{rank}.data-*"))
++        if not data_files:
++            raise ValueError(f"Missing iterator data for rank {rank}")
++        expected.extend(path.name for path in data_files)
++    missing = [name for name in expected if not (directory / name).is_file()]
++    if missing:
++        raise ValueError(f"Incomplete training state: {missing}")
++    (directory / MANIFEST).write_text(json.dumps({
++        "format_version": FORMAT_VERSION,
++        "global_step": global_step,
++        "world_size": world_size,
++        "step_semantics": "completed_optimizer_updates",
++        "files": expected,
++    }, indent=2) + "\n")
++
++
++def load_training_state(directory, *, optimizer, scheduler, dataset, signature,
++                        expected_step, rank, world_size, allow_batch_geometry_resume=False,
++                        allow_world_size_resume=False, allow_runtime_resume=False):
++    directory = Path(directory)
++    manifest_path = directory / MANIFEST
++    if not manifest_path.is_file():
++        if (directory / "training_state.pt").exists():
++            raise ValueError("Incomplete checkpoint: training_state.json is missing")
++        return None  # Explicit legacy weights-only path, announced by caller.
++    manifest = json.loads(manifest_path.read_text())
++    if manifest["format_version"] != FORMAT_VERSION:
++        raise ValueError("Unsupported training checkpoint format")
++    world_size_changed = manifest["world_size"] != world_size
++    if manifest["global_step"] != expected_step or (world_size_changed and not allow_world_size_resume):
++        raise ValueError("Checkpoint world size or completed step does not match this run")
++    missing = [name for name in manifest["files"] if not (directory / name).is_file()]
++    if missing:
++        raise ValueError(f"Incomplete training checkpoint: {missing}")
++    state = torch.load(directory / "training_state.pt", map_location="cpu", weights_only=False)
++    if state["format_version"] != FORMAT_VERSION:
++        raise ValueError("Unsupported optimizer checkpoint format")
++    if state["global_step"] != expected_step or state["world_size"] != manifest["world_size"]:
++        raise ValueError("Training state disagrees with checkpoint manifest")
++    runtime_change = False
++    if state["signature"] != signature:
++        saved = state["signature"]
++        changed = {key for key in set(saved) | set(signature) if saved.get(key) != signature.get(key)}
++        if "soft_feedback" in changed:
++            from dream_robotwin.soft_feedback.config import method_identity
++            metadata = json.loads((directory / "soft_feedback.json").read_text())
++            method = dict(metadata["method"])
++            labels = (
++                "half_all_mask_initialization_half_uniform_t_self_trajectory_endpoint",
++                "0.5_all_mask_initialization_0.5_uniform_t_self_trajectory_endpoint",
++            )
++            if (method.get("protocol") == "self_refinement_v5_continuous"
++                    and method.get("training_state") in labels):
++                identities = set()
++                for label in labels:
++                    method["training_state"] = label
++                    identities.add(method_identity(method))
++                if {saved["soft_feedback"], signature["soft_feedback"], metadata["identity"]} <= identities:
++                    signature["soft_feedback"] = saved["soft_feedback"]
++                    changed.remove("soft_feedback")
++                    print("Resume: accepted equivalent continuous-V5 training-state labels.", flush=True)
++        # Accept legacy hash formatting only after comparing the actual statistics.
++        if "statistics_sha256" in changed:
++            stats_path = directory / "dataset_statistics.json"
++            if stats_path.is_file():
++                try:
++                    checkpoint_stats = json.loads(stats_path.read_text())
++                    checkpoint_hash = statistics_sha256(checkpoint_stats)
++                    runtime_hash = statistics_sha256(dataset.dataset_statistics)
++                except (OSError, json.JSONDecodeError, AttributeError, TypeError, ValueError):
++                    checkpoint_hash = runtime_hash = None
++                if checkpoint_hash is not None and checkpoint_hash == runtime_hash:
++                    signature["statistics_sha256"] = saved.get("statistics_sha256")
++                    changed.remove("statistics_sha256")
++                    print("Resume: accepted equivalent checkpoint/runtime dataset statistics.", flush=True)
++        batch_geometry_change = (
++            allow_batch_geometry_resume
++            and not world_size_changed
++            and changed == {"batch_size", "grad_accumulation_steps"}
++            and getattr(dataset, "checkpointable", False)
++            and all(isinstance(item, int) and item > 0 for item in (
++                saved["batch_size"], saved["grad_accumulation_steps"],
++                signature["batch_size"], signature["grad_accumulation_steps"],
++            ))
++            and saved["batch_size"] * saved["grad_accumulation_steps"]
++                == signature["batch_size"] * signature["grad_accumulation_steps"]
++            and state["batches_seen"] == expected_step * saved["grad_accumulation_steps"]
++        )
++        world_size_change = (
++            allow_world_size_resume
++            and world_size_changed
++            and changed <= {"world_size", "batch_size", "grad_accumulation_steps"}
++            and getattr(dataset, "checkpointable", False)
++            and all(isinstance(item, int) and item > 0 for item in (
++                saved.get("world_size"), saved.get("batch_size"), saved.get("grad_accumulation_steps"),
++                signature.get("world_size"), signature.get("batch_size"),
++                signature.get("grad_accumulation_steps"),
++            ))
++            and saved["world_size"] == manifest["world_size"]
++            and signature["world_size"] == world_size
++            and saved["world_size"] * saved["batch_size"] * saved["grad_accumulation_steps"]
++                == world_size * signature["batch_size"] * signature["grad_accumulation_steps"]
++            and state["batches_seen"] == expected_step * saved["grad_accumulation_steps"]
++        )
++        runtime_change = (
++            allow_runtime_resume and "packages" in changed
++            and changed <= {"packages", "attention_implementation", "world_size", "batch_size", "grad_accumulation_steps"}
++            and saved.get("attention_implementation", "flash_attention_2") in ("flash_attention_2", "sdpa")
++            and signature.get("attention_implementation", "flash_attention_2") in ("flash_attention_2", "sdpa")
++            and (not world_size_changed or allow_world_size_resume)
++            and (not (changed & {"batch_size", "grad_accumulation_steps"}) or allow_batch_geometry_resume)
++            and getattr(dataset, "checkpointable", False)
++            and all(isinstance(item, int) and item > 0 for item in (
++                saved.get("world_size"), saved.get("batch_size"), saved.get("grad_accumulation_steps"),
++                signature.get("world_size"), signature.get("batch_size"), signature.get("grad_accumulation_steps")))
++            and saved["world_size"] == manifest["world_size"]
++            and signature["world_size"] == world_size
++            and saved["world_size"] * saved["batch_size"] * saved["grad_accumulation_steps"]
++                == world_size * signature["batch_size"] * signature["grad_accumulation_steps"]
++            and state["batches_seen"] == expected_step * saved["grad_accumulation_steps"]
++        )
++        if runtime_change:
++            state["batches_seen"] = expected_step * signature["grad_accumulation_steps"]
++            print(
++                f"Resume: explicit runtime migration {saved['packages']} -> {signature['packages']}; "
++                f"global batch={world_size * signature['batch_size'] * signature['grad_accumulation_steps']}. "
++                "Restoring optimizer/scheduler/step; resetting rank RNG and RLDS iterator because "
++                "cross-version iterator/RNG restoration is not guaranteed. This is not bitwise replay.",
++                flush=True,
++            )
++        elif world_size_change:
++            state["batches_seen"] = expected_step * signature["grad_accumulation_steps"]
++            print(
++                f"Resume: world_size {manifest['world_size']} -> {world_size}, "
++                f"global batch={world_size * signature['batch_size'] * signature['grad_accumulation_steps']}; "
++                "optimizer/scheduler/step will be restored; rank RNG and RLDS iterator "
++                "will start fresh. This does not reproduce the previous sample order.",
++                flush=True,
++            )
++        elif batch_geometry_change:
++            state["batches_seen"] = expected_step * signature["grad_accumulation_steps"]
++            print(
++                "Resume: changed microbatch/accumulation with unchanged effective batch; "
++                "optimizer, scheduler, RNG and per-example RLDS iterator will be restored. "
++                "Subsequent stochastic microbatches need not match the original run.",
++                flush=True,
++            )
++        elif changed or world_size_changed:
++            raise ValueError(f"Full resume requires compatible training/data settings; changed: {sorted(changed)}")
++    elif world_size_changed:
++        raise ValueError("Training signature disagrees with checkpoint world size")
++    if state["batches_seen"] % signature["grad_accumulation_steps"]:
++        raise ValueError("Checkpoint was not saved at a complete optimizer step")
++    if not world_size_changed and not runtime_change:
++        rank_state = torch.load(directory / f"rank_{rank}.pt", map_location="cpu", weights_only=False)
++        if rank_state["rank"] != rank or rank_state["global_step"] != expected_step:
++            raise ValueError("Rank state disagrees with checkpoint manifest")
++    optimizer.load_state_dict(state.pop("optimizer"))
++    scheduler.load_state_dict(state.pop("scheduler"))
++    if not world_size_changed and not runtime_change:
++        dataset.load_iterator(directory / f"data_rank_{rank}")
++        restore_rng_state(rank_state["rng"])
++    state["data_rng_restored"] = not world_size_changed and not runtime_change
++    state["world_size"] = world_size
++    state["signature"] = signature.copy()
++    return state
+diff --git a/vla/prismatic/vla/datasets/datasets.py b/vla/prismatic/vla/datasets/datasets.py
+index b3be63b..d391e9d 100644
+--- a/vla/prismatic/vla/datasets/datasets.py
++++ b/vla/prismatic/vla/datasets/datasets.py
+@@ -146,7 +146,13 @@ class RLDSDataset(IterableDataset):
+         train: bool = True,
+         image_aug: bool = False,
++        cpu_threads: int | None = None,
++        checkpointable: bool = False,
++        seed: int = 0,
+     ) -> None:
+         """Lightweight wrapper around RLDS TFDS Pipeline for use with PyTorch/OpenVLA Data Loaders."""
+         self.data_root_dir, self.data_mix, self.batch_transform = data_root_dir, data_mix, batch_transform
++        self.checkpointable = checkpointable
++        self.checkpoint_seed = seed
++        self._checkpoint_iterator = None
+ 
+         # Configure RLDS Dataset(s)
+@@ -177,9 +183,9 @@ class RLDSDataset(IterableDataset):
+                 future_action_window_size=NUM_ACTIONS_CHUNK-1,      # For action chunking
+                 skip_unlabeled=True,                                # Skip trajectories without language labels
+-                goal_relabeling_strategy="uniform",                 # Goals are currently unused
++                goal_relabeling_strategy=None if checkpointable else "uniform",  # Goals are unused by Dream
+             ),
+             frame_transform_kwargs=dict(
+                 resize_size=resize_resolution,
+-                num_parallel_calls=16,                          # For CPU-intensive ops (decoding, resizing, etc.)
++                num_parallel_calls=min(16, cpu_threads) if cpu_threads is not None else 16,
+             ),
+             dataset_kwargs_list=per_dataset_kwargs,
+@@ -189,5 +195,7 @@ class RLDSDataset(IterableDataset):
+             traj_transform_threads=len(mixture_spec),
+             traj_read_threads=len(mixture_spec),
++            cpu_threads=cpu_threads,
+             train=train,
++            checkpoint_seed=seed if checkpointable else None,
+         )
+ 
+@@ -217,7 +225,28 @@ class RLDSDataset(IterableDataset):
+ 
+     def __iter__(self) -> Dict[str, Any]:
++        if self.checkpointable:
++            import tensorflow as tf
++            if self._checkpoint_iterator is None:
++                self._checkpoint_iterator = iter(self.dataset)
++            for frame in self._checkpoint_iterator:
++                yield self.batch_transform(tf.nest.map_structure(lambda x: x.numpy(), frame))
++            return
+         for rlds_batch in self.dataset.as_numpy_iterator():
+             yield self.batch_transform(rlds_batch)
+ 
++    def save_iterator(self, prefix):
++        import tensorflow as tf
++        if not self.checkpointable or self._checkpoint_iterator is None:
++            raise RuntimeError("A live checkpointable RLDS iterator is required")
++        # FAIL on external state: never silently discard random/prefetch state.
++        tf.train.Checkpoint(iterator=self._checkpoint_iterator).write(str(prefix))
++
++    def load_iterator(self, prefix):
++        import tensorflow as tf
++        if not self.checkpointable:
++            raise RuntimeError("Full resume requires checkpointable RLDS")
++        self._checkpoint_iterator = iter(self.dataset)
++        tf.train.Checkpoint(iterator=self._checkpoint_iterator).read(str(prefix)).assert_consumed()
++
+     def __len__(self) -> int:
+         return self.dataset_length
+diff --git a/vla/prismatic/vla/datasets/rlds/dataset.py b/vla/prismatic/vla/datasets/rlds/dataset.py
+index e0768b0..f35a11c 100644
+--- a/vla/prismatic/vla/datasets/rlds/dataset.py
++++ b/vla/prismatic/vla/datasets/rlds/dataset.py
+@@ -36,4 +36,17 @@ tf.config.set_visible_devices([], "GPU")
+ 
+ 
++def with_cpu_budget(dataset, cpu_threads: Optional[int]):
++    """Use TensorFlow's native per-iterator pool, shared by all upstream maps."""
++    if cpu_threads is None:
++        return dataset
++    if cpu_threads < 1:
++        raise ValueError("rlds_cpu_threads must be positive")
++    options = tf.data.Options()
++    options.threading.private_threadpool_size = cpu_threads
++    options.threading.max_intra_op_parallelism = 1
++    options.autotune.cpu_budget = cpu_threads
++    return dataset.with_options(options)
++
++
+ # ruff: noqa: B006
+ def make_dataset_from_rlds(
+@@ -52,6 +65,11 @@ def make_dataset_from_rlds(
+     absolute_action_mask: Optional[List[bool]] = None,
+     action_normalization_mask: Optional[List[bool]] = None,
++    action_chunk_transform_fn: Optional[Callable[[dict], dict]] = None,
++    action_statistics_transform_fn: Optional[Callable[[dict], dict]] = None,
++    action_contract: Optional[dict] = None,
++    statistics_future_action_window_size: int = 0,
+     num_parallel_reads: int = tf.data.AUTOTUNE,
+     num_parallel_calls: int = tf.data.AUTOTUNE,
++    cpu_threads: Optional[int] = None,
+ ) -> Tuple[dl.DLataset, dict]:
+     """
+@@ -111,4 +129,12 @@ def make_dataset_from_rlds(
+             should be normalized. For example, you might not want to normalize the gripper action dimension if
+             it's always exactly 0 or 1. By default, all action dimensions are normalized.
++        action_chunk_transform_fn (Callable, optional): Applied after the official action chunking operation and
++            before normalization. When provided, action statistics are computed from transformed chunks and
++            normalization is deferred until after chunking.
++        action_contract (dict, optional): Serializable metadata describing the model-space action convention.
++        action_statistics_transform_fn (Callable, optional): Postprocess action bounds on both cache hits
++            and fresh statistics, before normalization and checkpoint export. Must be idempotent.
++        statistics_future_action_window_size (int, optional): Future window length used when computing statistics
++            for chunk-transformed actions.
+         num_parallel_reads (int): number of parallel read workers. Default to AUTOTUNE.
+         num_parallel_calls (int): number of parallel calls for traj_map operations. Default to AUTOTUNE.
+@@ -211,14 +237,63 @@ def make_dataset_from_rlds(
+         ).traj_map(restructure, num_parallel_calls)
+         # tries to load from cache, otherwise computes on the fly
++        statistics_dependencies = [
++            str(builder.info),
++            str(state_obs_keys),
++            inspect.getsource(standardize_fn) if standardize_fn is not None else "",
++        ]
++        statistics_transition_count_key = None
++        if action_chunk_transform_fn is not None:
++            # Compute action quantiles in exactly the model action space: gather
++            # Dream's configured future window, convert it, then flatten all
++            # (anchor, horizon) targets. Proprio statistics remain over the
++            # current state at each valid chunk anchor.
++            chunked_dataset = apply_trajectory_transforms(
++                full_dataset,
++                train=False,
++                window_size=1,
++                future_action_window_size=statistics_future_action_window_size,
++                action_chunk_transform_fn=action_chunk_transform_fn,
++            )
++            chunked_dataset = chunked_dataset.traj_map(
++                lambda traj: {
++                    "action": tf.reshape(traj["action"], [-1, tf.shape(traj["action"])[-1]]),
++                    "observation": {
++                        "proprio": traj["observation"]["proprio"][:, -1, :],
++                    },
++                    "_num_transitions": tf.shape(traj["action"])[0],
++                }
++            )
++            statistics_dependencies.extend(
++                [
++                    inspect.getsource(action_chunk_transform_fn),
++                    f"chunked_action_statistics:v1:future={statistics_future_action_window_size}",
++                    json.dumps(action_contract, sort_keys=True) if action_contract is not None else "",
++                ]
++            )
++            statistics_transition_count_key = "_num_transitions"
++            statistics_dataset = chunked_dataset
++        else:
++            statistics_dataset = full_dataset
++
++        if action_statistics_transform_fn is not None:
++            statistics_dependencies.append(inspect.getsource(action_statistics_transform_fn))
++
+         dataset_statistics = get_dataset_statistics(
+-            full_dataset,
+-            hash_dependencies=(
+-                str(builder.info),
+-                str(state_obs_keys),
+-                inspect.getsource(standardize_fn) if standardize_fn is not None else "",
+-            ),
++            with_cpu_budget(statistics_dataset, cpu_threads),
++            hash_dependencies=tuple(statistics_dependencies),
+             save_dir=builder.data_dir,
++            transition_count_key=statistics_transition_count_key,
+         )
++    recorded_contract = dataset_statistics.get("action_contract")
++    if recorded_contract is not None and action_contract is not None and recorded_contract != action_contract:
++        raise ValueError("dataset statistics action contract does not match the requested training contract")
++    if action_statistics_transform_fn is not None:
++        dataset_statistics = dict(dataset_statistics)
++        dataset_statistics["action"] = action_statistics_transform_fn(dataset_statistics["action"])
+     dataset_statistics = tree_map(np.array, dataset_statistics)
++    if action_contract is not None:
++        # Keep this JSON-serializable marker out of the numerical tree_map; it
++        # is saved beside the stats and lets deployment reject old checkpoints.
++        dataset_statistics["action_contract"] = action_contract
+ 
+     # skip normalization for certain action dimensions
+@@ -237,12 +312,13 @@ def make_dataset_from_rlds(
+ 
+     dataset = dataset.traj_map(restructure, num_parallel_calls)
+-    dataset = dataset.traj_map(
+-        partial(
+-            normalize_action_and_proprio,
+-            metadata=dataset_statistics,
+-            normalization_type=action_proprio_normalization_type,
+-        ),
+-        num_parallel_calls,
+-    )
++    if action_chunk_transform_fn is None:
++        dataset = dataset.traj_map(
++            partial(
++                normalize_action_and_proprio,
++                metadata=dataset_statistics,
++                normalization_type=action_proprio_normalization_type,
++            ),
++            num_parallel_calls,
++        )
+ 
+     return dataset, dataset_statistics
+@@ -261,4 +337,5 @@ def apply_trajectory_transforms(
+     max_action: Optional[float] = None,
+     max_proprio: Optional[float] = None,
++    action_chunk_transform_fn: Optional[Callable[[dict], dict]] = None,
+     task_augment_strategy: Optional[str] = None,
+     task_augment_kwargs: dict = {},
+@@ -290,4 +367,6 @@ def apply_trajectory_transforms(
+         max_proprio: (float, optional): If provided, trajectories in which *any* proprio dimension
+             of *any* transition has an absolute value larger than this will be skipped.
++        action_chunk_transform_fn (Callable, optional): Transform chunked actions before frame sampling and
++            normalization. Used for action contracts that depend on the chunk-start observation.
+         task_augment_strategy (str, optional): The task augmentation strategy to use, or None for no task
+             augmentation. See `task_augmentation.py`.
+@@ -342,4 +421,7 @@ def apply_trajectory_transforms(
+     )
+ 
++    if action_chunk_transform_fn is not None:
++        dataset = dataset.traj_map(action_chunk_transform_fn, num_parallel_calls)
++
+     if train and subsample_length is not None:
+         dataset = dataset.traj_map(
+@@ -374,4 +456,5 @@ def apply_frame_transforms(
+     depth_resize_size: Union[Tuple[int, int], Dict[str, Tuple[int, int]]] = {},
+     num_parallel_calls: int = tf.data.AUTOTUNE,
++    checkpoint_seed: Optional[int] = None,
+ ) -> dl.DLataset:
+     """
+@@ -419,5 +502,16 @@ def apply_frame_transforms(
+             return apply_obs_transform(aug_fn, frame)
+ 
+-        dataset = dataset.frame_map(aug, num_parallel_calls)
++        if checkpoint_seed is None:
++            dataset = dataset.frame_map(aug, num_parallel_calls)
++        else:
++            # The enumerate counter is part of the iterator checkpoint. Stateless
++            # augmentation therefore reproduces future images after restore.
++            def checkpoint_aug(index, frame):
++                seed = tf.random.experimental.stateless_fold_in(
++                    tf.constant([checkpoint_seed, 0], dtype=tf.int64), index
++                )
++                aug_fn = partial(obs_transforms.augment, seed=seed, augment_kwargs=image_augment_kwargs)
++                return apply_obs_transform(aug_fn, frame)
++            dataset = dataset.enumerate().map(checkpoint_aug, num_parallel_calls=num_parallel_calls)
+ 
+     return dataset
+@@ -439,9 +533,23 @@ def make_single_dataset(
+         frame_transform_kwargs: kwargs passed to 'get_frame_transforms'.
+     """
++    action_chunk_transform_fn = dataset_kwargs.get("action_chunk_transform_fn")
++    trajectory_kwargs = dict(traj_transform_kwargs)
++    if action_chunk_transform_fn is not None:
++        trajectory_kwargs["action_chunk_transform_fn"] = action_chunk_transform_fn
++
+     dataset, dataset_statistics = make_dataset_from_rlds(
+         **dataset_kwargs,
+         train=train,
++        statistics_future_action_window_size=trajectory_kwargs.get("future_action_window_size", 0),
+     )
+-    dataset = apply_trajectory_transforms(dataset, **traj_transform_kwargs, train=train)
++    dataset = apply_trajectory_transforms(dataset, **trajectory_kwargs, train=train)
++    if action_chunk_transform_fn is not None:
++        dataset = dataset.traj_map(
++            partial(
++                normalize_action_and_proprio,
++                metadata=dataset_statistics,
++                normalization_type=dataset_kwargs["action_proprio_normalization_type"],
++            )
++        )
+     dataset = apply_frame_transforms(dataset, **frame_transform_kwargs, train=train)
+ 
+@@ -466,4 +574,6 @@ def make_interleaved_dataset(
+     traj_transform_threads: Optional[int] = None,
+     traj_read_threads: Optional[int] = None,
++    cpu_threads: Optional[int] = None,
++    checkpoint_seed: Optional[int] = None,
+ ) -> dl.DLataset:
+     """
+@@ -507,5 +617,10 @@ def make_interleaved_dataset(
+         if "dataset_frame_transform_kwargs" in data_kwargs:
+             data_kwargs.pop("dataset_frame_transform_kwargs")
+-        _, dataset_statistics = make_dataset_from_rlds(**data_kwargs, train=train)
++        _, dataset_statistics = make_dataset_from_rlds(
++            **data_kwargs,
++            train=train,
++            cpu_threads=cpu_threads,
++            statistics_future_action_window_size=traj_transform_kwargs.get("future_action_window_size", 0),
++        )
+         dataset_sizes.append(dataset_statistics["num_transitions"])
+         all_dataset_statistics[dataset_kwargs["name"]] = dataset_statistics
+@@ -539,4 +654,9 @@ def make_interleaved_dataset(
+         reads_per_dataset,
+     ):
++        dataset_kwargs = dict(dataset_kwargs)
++        if checkpoint_seed is not None:
++            # File order is fixed; frame shuffle and task mixing remain random
++            # with explicit, rank-specific seeds and checkpointed RNG state.
++            dataset_kwargs["shuffle"] = False
+         dataset_frame_transform_kwargs = (
+             dataset_kwargs.pop("dataset_frame_transform_kwargs")
+@@ -544,4 +664,9 @@ def make_interleaved_dataset(
+             else {}
+         )
++        action_chunk_transform_fn = dataset_kwargs.get("action_chunk_transform_fn")
++        # A caller may supply a train-only statistics path in the registry.
++        # The first pass has already loaded it; reuse that dict without passing
++        # dataset_statistics twice or falling back to a split='all' scan.
++        dataset_kwargs["dataset_statistics"] = all_dataset_statistics[dataset_kwargs["name"]]
+         dataset, _ = make_dataset_from_rlds(
+             **dataset_kwargs,
+@@ -549,17 +674,31 @@ def make_interleaved_dataset(
+             num_parallel_calls=threads,
+             num_parallel_reads=reads,
+-            dataset_statistics=all_dataset_statistics[dataset_kwargs["name"]],
++            statistics_future_action_window_size=traj_transform_kwargs.get("future_action_window_size", 0),
+         )
++        trajectory_kwargs = dict(traj_transform_kwargs)
++        if action_chunk_transform_fn is not None:
++            trajectory_kwargs["action_chunk_transform_fn"] = action_chunk_transform_fn
+         dataset = apply_trajectory_transforms(
+             dataset.repeat(),
+-            **traj_transform_kwargs,
++            **trajectory_kwargs,
+             num_parallel_calls=threads,
+             train=train,
+-        ).flatten(num_parallel_calls=threads)
++        )
++        if action_chunk_transform_fn is not None:
++            dataset = dataset.traj_map(
++                partial(
++                    normalize_action_and_proprio,
++                    metadata=all_dataset_statistics[dataset_kwargs["name"]],
++                    normalization_type=dataset_kwargs["action_proprio_normalization_type"],
++                ),
++                num_parallel_calls=threads,
++            )
++        # Finish trajectory-level normalization before flattening into frames.
++        dataset = dataset.flatten(num_parallel_calls=threads)
+         dataset = apply_per_dataset_frame_transforms(dataset, **dataset_frame_transform_kwargs)
+         datasets.append(dataset)
+ 
+     # Interleave at the Frame Level
+-    dataset: dl.DLataset = dl.DLataset.sample_from_datasets(datasets, sample_weights)
++    dataset: dl.DLataset = dl.DLataset.sample_from_datasets(datasets, sample_weights, seed=checkpoint_seed)
+ 
+     # Validation =>> fix a single shuffle buffer of data and cache it in RAM; prevents gradual memory increase!
+@@ -569,9 +708,11 @@ def make_interleaved_dataset(
+     # Shuffle the Dataset
+     #   =>> IMPORTANT :: Shuffle AFTER .cache(), or else memory will still leak!
+-    dataset = dataset.shuffle(shuffle_buffer_size)
++    dataset = dataset.shuffle(shuffle_buffer_size, seed=checkpoint_seed)
+ 
+     # Apply Frame Transforms
+     overwatch.info("Applying frame transforms on dataset...")
+-    dataset = apply_frame_transforms(dataset, **frame_transform_kwargs, train=train)
++    dataset = apply_frame_transforms(
++        dataset, **frame_transform_kwargs, train=train, checkpoint_seed=checkpoint_seed
++    )
+ 
+     # [Contract] When training VLA Policies, we let the Collator handle Batching!
+@@ -580,5 +721,10 @@ def make_interleaved_dataset(
+ 
+     # Note =>> Seems to reduce memory usage without affecting speed?
+-    dataset = dataset.with_ram_budget(1)
++    dataset = with_cpu_budget(dataset.with_ram_budget(1), cpu_threads)
++    if checkpoint_seed is not None:
++        options = tf.data.Options()
++        options.deterministic = True
++        options.experimental_external_state_policy = tf.data.experimental.ExternalStatePolicy.FAIL
++        dataset = dataset.with_options(options)
+ 
+     # Save for Later
+diff --git a/vla/prismatic/vla/datasets/rlds/obs_transforms.py b/vla/prismatic/vla/datasets/rlds/obs_transforms.py
+index d28b07d..cbf7713 100644
+--- a/vla/prismatic/vla/datasets/rlds/obs_transforms.py
++++ b/vla/prismatic/vla/datasets/rlds/obs_transforms.py
+@@ -25,5 +25,5 @@ def augment(obs: Dict, seed: tf.Tensor, augment_kwargs: Union[Dict, Dict[str, Di
+         augment_kwargs = {name: augment_kwargs for name in image_names}
+ 
+-    for i, name in enumerate(image_names):
++    for i, name in enumerate(sorted(image_names)):
+         if name not in augment_kwargs:
+             continue
+diff --git a/vla/prismatic/vla/datasets/rlds/oxe/materialize.py b/vla/prismatic/vla/datasets/rlds/oxe/materialize.py
+index fd4103d..f952d36 100644
+--- a/vla/prismatic/vla/datasets/rlds/oxe/materialize.py
++++ b/vla/prismatic/vla/datasets/rlds/oxe/materialize.py
+@@ -42,6 +42,8 @@ def make_oxe_dataset_kwargs(
+         dataset_kwargs["action_normalization_mask"] = [True] * 9 + [False]
+     elif dataset_kwargs["action_encoding"] is ActionEncoding.JOINT_POS_BIMANUAL:
+-        dataset_kwargs["absolute_action_mask"] = [True] * 14
+-        dataset_kwargs["action_normalization_mask"] = [True] * 14
++        # A 14D custom action contract may mix relative arm motion with
++        # absolute, unnormalized grippers. Preserve masks from its registry.
++        dataset_kwargs.setdefault("absolute_action_mask", [True] * 14)
++        dataset_kwargs.setdefault("action_normalization_mask", [True] * 14)
+     dataset_kwargs["action_proprio_normalization_type"] = action_proprio_normalization_type
+ 
+diff --git a/vla/prismatic/vla/datasets/rlds/oxe/utils/droid_utils.py b/vla/prismatic/vla/datasets/rlds/oxe/utils/droid_utils.py
+index 44175a2..8a70ee3 100644
+--- a/vla/prismatic/vla/datasets/rlds/oxe/utils/droid_utils.py
++++ b/vla/prismatic/vla/datasets/rlds/oxe/utils/droid_utils.py
+@@ -4,16 +4,18 @@ from typing import Any, Dict
+ 
+ import tensorflow as tf
+-import tensorflow_graphics.geometry.transformation as tfg
+ 
+ 
+ def rmat_to_euler(rot_mat):
++    import tensorflow_graphics.geometry.transformation as tfg
+     return tfg.euler.from_rotation_matrix(rot_mat)
+ 
+ 
+ def euler_to_rmat(euler):
++    import tensorflow_graphics.geometry.transformation as tfg
+     return tfg.rotation_matrix_3d.from_euler(euler)
+ 
+ 
+ def invert_rmat(rot_mat):
++    import tensorflow_graphics.geometry.transformation as tfg
+     return tfg.rotation_matrix_3d.inverse(rot_mat)
+ 
+diff --git a/vla/prismatic/vla/datasets/rlds/utils/data_utils.py b/vla/prismatic/vla/datasets/rlds/utils/data_utils.py
+index 41b61bd..c6079da 100644
+--- a/vla/prismatic/vla/datasets/rlds/utils/data_utils.py
++++ b/vla/prismatic/vla/datasets/rlds/utils/data_utils.py
+@@ -79,5 +79,5 @@ def normalize_action_and_proprio(traj: Dict, metadata: Dict, normalization_type:
+                 map_fn=lambda x: tf.where(
+                     mask,
+-                    tf.clip_by_value(2 * (x - low) / (high - low + 1e-8) - 1, -1, 1),
++                    tf.clip_by_value(2 * (x - low) / tf.maximum(tf.cast(high - low, x.dtype), 1e-8) - 1, -1, 1),
+                     x,
+                 ),
+@@ -85,5 +85,7 @@ def normalize_action_and_proprio(traj: Dict, metadata: Dict, normalization_type:
+ 
+             # Note (Moo Jin): Map unused action dimensions (i.e., dimensions where min == max) to all 0s.
+-            zeros_mask = metadata[key]["min"] == metadata[key]["max"]
++            # Only normalized dimensions may be collapsed. A constant absolute
++            # gripper (e.g. always open == 1) must survive a false mask entry.
++            zeros_mask = tf.logical_and(mask, metadata[key]["min"] == metadata[key]["max"])
+             traj = dl.transforms.selective_tree_map(
+                 traj, match=lambda k, _: k == traj_key, map_fn=lambda x: tf.where(zeros_mask, 0.0, x)
+@@ -178,4 +180,5 @@ def get_dataset_statistics(
+     hash_dependencies: Tuple[str, ...],
+     save_dir: Optional[str] = None,
++    transition_count_key: Optional[str] = None,
+ ) -> Dict:
+     """
+@@ -208,6 +211,6 @@ def get_dataset_statistics(
+         return metadata
+ 
+-    dataset = dataset.traj_map(
+-        lambda traj: {
++    def select_statistics_fields(traj):
++        fields = {
+             "action": traj["action"],
+             "proprio": (
+@@ -215,5 +218,9 @@ def get_dataset_statistics(
+             ),
+         }
+-    )
++        if transition_count_key is not None:
++            fields["_num_transitions"] = traj[transition_count_key]
++        return fields
++
++    dataset = dataset.traj_map(select_statistics_fields)
+ 
+     cardinality = dataset.cardinality().numpy()
+@@ -226,5 +233,9 @@ def get_dataset_statistics(
+         actions.append(traj["action"])
+         proprios.append(traj["proprio"])
+-        num_transitions += traj["action"].shape[0]
++        num_transitions += (
++            int(np.asarray(traj["_num_transitions"]).item())
++            if transition_count_key is not None
++            else traj["action"].shape[0]
++        )
+         num_trajectories += 1
+ 
+diff --git a/vla/vla-scripts/finetune_dream.py b/vla/vla-scripts/finetune_dream.py
+index c7ffb27..a064c68 100644
+--- a/vla/vla-scripts/finetune_dream.py
++++ b/vla/vla-scripts/finetune_dream.py
+@@ -6,5 +6,11 @@ Fine-tunes Dream-VLA via LoRA.
+ 
+ import os
++import json
++import re
++import random
++import uuid
++import shutil
+ import time
++from contextlib import nullcontext
+ from collections import deque
+ from dataclasses import dataclass
+@@ -43,4 +49,8 @@ from prismatic.training.train_utils import (
+ )
+ from prismatic.util.data_utils import PaddedCollatorForActionPrediction
++from prismatic.training.checkpointing import (
++    capture_rng_state, restore_rng_state, training_signature,
++    save_rank_state, load_training_state, publish_manifest,
++)
+ from prismatic.vla.action_tokenizer import ActionTokenizer
+ from prismatic.vla.constants import (
+@@ -73,4 +83,5 @@ class FinetuneConfig:
+     run_root_dir: Path = Path("runs")                # Path to directory to store logs & checkpoints
+     shuffle_buffer_size: int = 100_000               # Dataloader shuffle buffer size (can reduce if OOM errors occur)
++    rlds_cpu_threads: Optional[int] = None           # Private tf.data worker pool per rank; None keeps upstream default
+ 
+     # Algorithm and architecture
+@@ -78,4 +89,9 @@ class FinetuneConfig:
+     use_discrete_diffusion: bool = False             # If True, trains discrete diffusion
+     use_flow_matching: bool = False                  # If True, trains with flow matching head
++    use_tweedie: bool = False                        # E0 Gaussian-one-hot categorical branch, CE only
++    tweedie_bins: int = 2048
++    decimal_d3pm_config: Optional[str] = None       # Native digits + integer Gaussian D3PM
++    basis_config: Optional[str] = None             # Shared Basis-VLA native Motion/geometry experiment
++    soft_feedback_config: Optional[str] = None     # Versioned action distribution objectives
+     full_mask_ratio: float = None
+     reweighting: str = "cart"                        # original, linear, cart, none
+@@ -92,5 +108,12 @@ class FinetuneConfig:
+     num_steps_before_decay: int = 100_000            # Number of steps before LR decays by 10x
+     grad_accumulation_steps: int = 1                 # Number of gradient accumulation steps
++    allow_batch_geometry_resume: bool = False        # Explicitly allow equal-effective-batch resume
++    allow_world_size_resume: bool = False            # Equal-global-batch resume with fresh data/RNG
++    allow_runtime_resume: bool = False               # Explicit package migration; reset data/RNG, keep optimizer
++    gradient_checkpointing: bool = False             # Recompute activations to reduce training memory
++    attention_implementation: str = "flash_attention_2"  # Native Transformers attention backend
++    seed: int = 42                                  # Rank-specific data/RNG seed
+     max_steps: int = 200_000                         # Max number of training steps
++    epoch: Optional[int] = None                      # Save one extra checkpoint after this many dataset epochs
+     use_val_set: bool = False                        # If True, uses validation set and log validation metrics
+     val_freq: int = 10_000                           # (When `use_val_set==True`) Validation set logging frequency in steps
+@@ -99,6 +122,8 @@ class FinetuneConfig:
+     save_latest_checkpoint_only: bool = False        # If True, saves only 1 checkpoint, overwriting latest checkpoint
+                                                      #   (If False, saves all checkpoints)
++    save_total_limit: Optional[int] = None           # Keep at most this many numbered checkpoint directories
+     resume: bool = False                             # If True, resumes from checkpoint
+     resume_step: Optional[int] = None                # (When `resume==True`) Step number that we are resuming from
++    resume_checkpoint_dir: Optional[str] = None      # Directory containing LoRA/auxiliary resume modules
+     image_aug: bool = True                           # If True, trains with image augmentations (HIGHLY RECOMMENDED)
+     diffusion_sample_freq: int = 50                  # (When `use_diffusion==True`) Frequency for sampling in steps
+@@ -108,4 +133,7 @@ class FinetuneConfig:
+     lora_rank: int = 32                              # Rank of LoRA weight matrix
+     lora_dropout: float = 0.0                        # Dropout applied to LoRA weights
++    train_new_action_tokens: bool = False            # Optional ablation: action embedding rows + lm_head LoRA; match across bases
++    vision_finetune_mode: str = "lora"               # lora (legacy) or full (native visual, including patch/merger/norms)
++    vision_learning_rate: Optional[float] = None     # Required for full; other trainable modules use learning_rate
+     merge_lora_during_training: bool = True          # If True, merges LoRA weights and saves result during training
+                                                      #   Note: Merging can be very slow on some machines. If so, set to
+@@ -118,4 +146,5 @@ class FinetuneConfig:
+     run_id_override: Optional[str] = None            # Optional string to override the run ID with
+     wandb_log_freq: int = 10                         # WandB logging frequency in steps
++    log_freq: int = 10                               # Plain-text loss/LR frequency in completed updates
+ 
+     patches: int = 64
+@@ -262,5 +291,5 @@ def init_module(
+ 
+     if cfg.resume:
+-        state_dict = load_checkpoint(module_name, cfg.vla_path, cfg.resume_step)
++        state_dict = load_checkpoint(module_name, cfg.resume_checkpoint_dir or cfg.vla_path, cfg.resume_step)
+         module.load_state_dict(state_dict)
+ 
+@@ -308,5 +337,14 @@ def context_adaptive_reweight(seq_len, distribution="symmetric-geometric", **kwa
+     return matrix
+ 
+-weight_matrix = context_adaptive_reweight(50000, cart_p=0.1)
++# Only discrete diffusion with CART needs this CPU matrix. Cache the largest
++# requested sequence and reuse its prefix for shorter training/validation batches.
++weight_matrix = None
++
++
++def get_cart_weight_matrix(seq_len):
++    global weight_matrix
++    if weight_matrix is None or weight_matrix.shape[0] < seq_len:
++        weight_matrix = context_adaptive_reweight(seq_len, cart_p=0.1)
++    return weight_matrix[:seq_len, :seq_len]
+ 
+ 
+@@ -366,5 +404,6 @@ def run_forward_pass(
+     use_film,
+     reweighting="cart",
+-    full_mask_ratio=None
++    full_mask_ratio=None,
++    use_tweedie=False,
+ ) -> Tuple[torch.Tensor, Dict[str, float]]:
+     """
+@@ -393,4 +432,22 @@ def run_forward_pass(
+             metrics_dict: Dictionary of computed metrics (detached values for logging).
+     """
++    if getattr(action_tokenizer, "is_soft_feedback", False):
++        from dream_robotwin.soft_feedback.runtime import run_forward
++        if any((use_l1_regression, use_diffusion, use_flow_matching, use_discrete_diffusion, use_tweedie)):
++            raise ValueError("Soft feedback cannot be mixed with another action objective")
++        return run_forward(vla, action_tokenizer, batch, device_id,
++                           proprio_projector if use_proprio else None)
++    if getattr(action_tokenizer, "is_basis", False):
++        from dream_robotwin.basis.runtime import run_forward
++        if any((use_l1_regression, use_diffusion, use_flow_matching, use_discrete_diffusion, use_tweedie)):
++            raise ValueError("Basis D3PM cannot be mixed with another action objective")
++        return run_forward(vla, action_tokenizer, batch, device_id,
++                           proprio_projector if use_proprio else None)
++    if hasattr(action_tokenizer, "diffusion"):
++        from dream_robotwin.d3pm.runtime import run_forward
++        if any((use_l1_regression, use_diffusion, use_flow_matching, use_discrete_diffusion, use_tweedie)):
++            raise ValueError("Native decimal D3PM cannot be mixed with another action objective")
++        return run_forward(vla, action_tokenizer, batch, device_id,
++                           proprio_projector if use_proprio else None)
+     metrics = {}
+ 
+@@ -402,5 +459,9 @@ def run_forward_pass(
+     all_actions_mask = process_action_masks(labels)
+     # [Only for diffusion] Sample noisy actions used as input for noise predictor network
+-    if use_diffusion or use_flow_matching:
++    if use_tweedie:
++        noisy_dict = action_head.module.sample_noisy_actions(batch["actions"].to(device_id).float())
++        noisy_action_features = noisy_action_projector(noisy_dict["noisy_actions"])
++        timestep_embeddings = noisy_dict["timestep_embeddings"]
++    elif use_diffusion or use_flow_matching:
+         noisy_dict = action_head.module.sample_noisy_actions(ground_truth_actions)
+         noise, noisy_actions, timestep_embeddings = (
+@@ -416,5 +477,5 @@ def run_forward_pass(
+         # Project noisy action tokens into language model embedding space
+         noisy_action_features = noisy_action_projector(noisy_actions)  # (B, chunk_len * action_dim, llm_dim)
+-    elif use_discrete_diffusion or use_discrete_diffusion_l1:
++    elif use_discrete_diffusion:
+         maskable_mask = labels != -100
+         mask_token_id = action_tokenizer.tokenizer.mask_token_id
+@@ -476,7 +537,14 @@ def run_forward_pass(
+     elif use_flow_matching:
+         velocity = ground_truth_actions - noise
+-        predicted_velocity = action_head.module.predict_velocity(actions_hidden_states)
++        # Call the DDP wrapper so action-head gradients are synchronized.
++        predicted_velocity = action_head(actions_hidden_states)
+         loss += nn.functional.mse_loss(predicted_velocity, velocity, reduction="mean")
+ 
++    elif use_tweedie:
++        logits = action_head(actions_hidden_states)
++        tweedie_loss = action_head.module.loss(logits, noisy_dict["tokens"])
++        loss += tweedie_loss
++        metrics["categorical_loss"] = tweedie_loss.detach().item()
++
+     elif use_discrete_diffusion:
+         shifted_labels = labels[:, 1:]
+@@ -493,5 +561,5 @@ def run_forward_pass(
+         elif reweighting == 'cart':
+             seqlen = shifted_labels.shape[1]
+-            _weight_matrix = weight_matrix[:seqlen, :seqlen].to(loss_mask.device)
++            _weight_matrix = get_cart_weight_matrix(seqlen).to(loss_mask.device)
+             non_mask = ~loss_mask # loss_mask indicates where is mask
+             weight = non_mask.type_as(_weight_matrix).matmul(_weight_matrix).masked_fill(non_mask, 0)
+@@ -591,7 +659,44 @@ def log_metrics_to_wandb(metrics, prefix, step, wandb_entity) -> None:
+ 
+ 
++def prune_numbered_checkpoints(checkpoint_root: Path, save_total_limit: Optional[int]) -> None:
++    """Keep the newest ``checkpoint-N`` directories for an experiment."""
++    if save_total_limit is None:
++        return
++
++    step_pattern = re.compile(r"^checkpoint-(\d+)$")
++    numbered_checkpoints = sorted(
++        (
++            path
++            for path in checkpoint_root.glob("checkpoint-*")
++            if path.is_dir()
++            and step_pattern.match(path.name)
++            # A requested epoch checkpoint is an explicit snapshot and must
++            # survive latest-only retention until the run is complete.
++            and not (path / ".epoch_checkpoint").is_file()
++        ),
++        key=lambda path: (int(step_pattern.match(path.name).group(1)), path.name),
++    )
++    for old_checkpoint in numbered_checkpoints[:-save_total_limit]:
++        shutil.rmtree(old_checkpoint)
++        print(f"Removed old checkpoint: {old_checkpoint}")
++
++
++def epoch_checkpoint_is_due(
++    batch_idx: int,
++    batches_per_epoch: int,
++    epoch: Optional[int],
++    checkpoint_saved: bool,
++) -> bool:
++    """Return whether the one-shot epoch checkpoint should be written now."""
++    return (
++        epoch is not None
++        and not checkpoint_saved
++        and (batch_idx + 1) // batches_per_epoch >= epoch
++    )
++
++
+ def save_training_checkpoint(
+     cfg,
+-    run_dir,
++    checkpoint_root,
+     log_step,
+     vla,
+@@ -602,4 +707,10 @@ def save_training_checkpoint(
+     train_dataset,
+     distributed_state,
++    optimizer,
++    scheduler,
++    signature,
++    batches_seen,
++    epoch_checkpoint_saved,
++    checkpoint_epoch: Optional[int] = None,
+ ) -> None:
+     """
+@@ -608,5 +719,5 @@ def save_training_checkpoint(
+     Args:
+         cfg (FinetuneConfig): Training configuration.
+-        run_dir (Path): Experiment run directory path.
++        checkpoint_root (Path): Directory that contains the ``checkpoint-N`` checkpoints.
+         log_step (int): Current logging step.
+         vla (OpenVLAForActionPrediction): Vision-language-action policy.
+@@ -621,11 +732,13 @@ def save_training_checkpoint(
+         None.
+     """
+-    # Determine checkpoint paths and naming
+-    if cfg.save_latest_checkpoint_only:
+-        checkpoint_dir = run_dir
+-        checkpoint_name_suffix = "latest_checkpoint.pt"
+-    else:
+-        checkpoint_dir = Path(str(run_dir) + f"--{log_step}_chkpt")
+-        checkpoint_name_suffix = f"{log_step}_checkpoint.pt"
++    # Every saved model uses the same short, unambiguous directory name.  The
++    # step already identifies both periodic and epoch-triggered checkpoints;
++    # no run name, epoch label, or ``chkpt`` suffix is needed.
++    final_checkpoint_dir = checkpoint_root / f"checkpoint-{log_step}"
++    staging_token = [uuid.uuid4().hex if distributed_state.is_main_process else None]
++    dist.broadcast_object_list(staging_token, src=0)
++    checkpoint_dir = checkpoint_root / f".checkpoint-{log_step}-{staging_token[0]}.incomplete"
++    checkpoint_name_suffix = f"{log_step}_checkpoint.pt"
++    rng_before_save = capture_rng_state()
+ 
+     adapter_dir = checkpoint_dir / "lora_adapter"
+@@ -633,7 +746,11 @@ def save_training_checkpoint(
+     # Create directories and save dataset statistics (main process only)
+     if distributed_state.is_main_process:
+-        os.makedirs(checkpoint_dir, exist_ok=True)
++        if final_checkpoint_dir.exists():
++            raise FileExistsError(f"Refusing to overwrite an existing checkpoint: {final_checkpoint_dir}")
++        os.makedirs(checkpoint_dir, exist_ok=False)
+         os.makedirs(adapter_dir, exist_ok=True)
+         save_dataset_statistics(train_dataset.dataset_statistics, checkpoint_dir)
++        if checkpoint_epoch is not None:
++            (checkpoint_dir / ".epoch_checkpoint").touch()
+         print(f"Saving Model Checkpoint for Step {log_step}")
+ 
+@@ -661,4 +778,22 @@ def save_training_checkpoint(
+         if action_head is not None:
+             torch.save(action_head.state_dict(), checkpoint_dir / f"action_head--{checkpoint_name_suffix}")
++        if cfg.soft_feedback_config:
++            from dream_robotwin.soft_feedback.runtime import save_metadata
++            save_metadata(cfg._soft_feedback_method, processor.tokenizer, checkpoint_dir, backbone=cfg.vla_path,
++                          training=dict(lora_rank=cfg.lora_rank, lora_dropout=cfg.lora_dropout,
++                                        vision_finetune_mode=cfg.vision_finetune_mode,
++                                        input_embeddings="frozen", lm_head="frozen", proprio_projector="trainable"),
++                          official_trainer=getattr(cfg, "_official_softmask_trainer", None),
++                          codec=getattr(cfg, "_soft_feedback_codec", None))
++        if cfg.basis_config:
++            from dream_robotwin.basis.runtime import save_metadata
++            save_metadata(cfg._basis_method, processor.tokenizer, checkpoint_dir)
++        if cfg.decimal_d3pm_config:
++            from dream_robotwin.d3pm.runtime import save_metadata
++            save_metadata(cfg._decimal_d3pm_method, processor.tokenizer, checkpoint_dir)
++        if cfg.use_tweedie:
++            (checkpoint_dir / "tweedie_config.json").write_text(
++                json.dumps({"objective": TWEEDIE_OBJECTIVE, "bins": cfg.tweedie_bins, "sampler": TWEEDIE_SAMPLER, "sampler_steps": 10})
++            )
+ 
+         if cfg.use_film:
+@@ -678,4 +813,6 @@ def save_training_checkpoint(
+             cfg.vla_path, config=vla_cfg, torch_dtype=torch.bfloat16, low_cpu_mem_usage=True, trust_remote_code=True
+         )
++        if getattr(cfg, "vision_finetune_mode", "lora") == "full":
++            base_vla.visual.float()
+         merged_vla = PeftModel.from_pretrained(base_vla, adapter_dir)
+         merged_vla = merged_vla.merge_and_unload()
+@@ -688,4 +825,21 @@ def save_training_checkpoint(
+         dist.barrier()
+ 
++    restore_rng_state(rng_before_save)
++    save_rank_state(
++        checkpoint_dir, optimizer=optimizer, scheduler=scheduler, dataset=train_dataset,
++        signature=signature, global_step=log_step, batches_seen=batches_seen,
++        epoch_checkpoint_saved=epoch_checkpoint_saved,
++        rank=distributed_state.process_index, world_size=distributed_state.num_processes,
++    )
++    dist.barrier()
++    if distributed_state.is_main_process:
++        publish_manifest(checkpoint_dir, global_step=log_step, world_size=distributed_state.num_processes)
++        checkpoint_dir.rename(final_checkpoint_dir)
++        retention_limit = 1 if cfg.save_latest_checkpoint_only else cfg.save_total_limit
++        prune_numbered_checkpoints(checkpoint_root, retention_limit)
++
++    # Ensure all ranks observe pruning only after the save is complete.
++    dist.barrier()
++
+ 
+ def run_validation(
+@@ -729,6 +883,4 @@ def run_validation(
+     # List to store validation metrics
+     all_val_metrics = []
+-    if cfg.reweighting == "cart":
+-        reweight_matrix = context_adaptive_reweight(50000, cart_p=0.1)
+     with torch.no_grad():
+         for batch in val_dataloader:
+@@ -746,10 +898,8 @@ def run_validation(
+                 use_diffusion=cfg.use_diffusion,
+                 use_flow_matching=cfg.use_flow_matching,
++                use_tweedie=cfg.use_tweedie,
+                 use_proprio=cfg.use_proprio,
+                 use_film=cfg.use_film,
+-                num_patches=num_patches,
+-                compute_diffusion_l1=True,
+                 reweighting=cfg.reweighting,
+-                reweight_matrix=reweight_matrix if cfg.reweighting == "cart" else None,
+                 full_mask_ratio=cfg.full_mask_ratio
+             )
+@@ -779,8 +929,11 @@ def run_validation(
+ 
+ 
+-def load_dream_vla(model_id_or_path, torch_dtype=torch.bfloat16, n_action_bins=256):
++def load_dream_vla(model_id_or_path, torch_dtype=torch.bfloat16, n_action_bins=256,
++                   attention_implementation="flash_attention_2"):
++    if attention_implementation not in ("flash_attention_2", "sdpa"):
++        raise ValueError("Unsupported native attention implementation")
+     vla_cfg = DreamVLAConfig.from_pretrained(model_id_or_path, n_action_bins=n_action_bins, norm_stats={})
+-    vla_cfg.vision_config._attn_implementation = "flash_attention_2"
+-    vla_cfg._attn_implementation = "flash_attention_2"
++    vla_cfg.vision_config._attn_implementation = attention_implementation
++    vla_cfg._attn_implementation = attention_implementation
+     vla = DreamVLAForActionPrediction.from_pretrained(
+         model_id_or_path,
+@@ -793,4 +946,88 @@ def load_dream_vla(model_id_or_path, torch_dtype=torch.bfloat16, n_action_bins=2
+ 
+ 
++def setup_lora(vla, cfg, action_token_ids=None):
++    """Create a fresh adapter or restore the saved, trainable adapter."""
++    vision_mode = getattr(cfg, "vision_finetune_mode", "lora")
++    if vision_mode not in {"lora", "full"}:
++        raise ValueError("vision_finetune_mode must be lora or full")
++    full_vision = vision_mode == "full"
++    if full_vision:
++        if getattr(cfg, "use_film", False):
++            raise ValueError("Full native visual tuning cannot be combined with the FiLM wrapper")
++        # Keep trainable weights and Adam moments in FP32, with BF16 autocast
++        # in forward. Cast BEFORE adapter loading to preserve saved precision.
++        vla.visual.float()
++    learn_new_tokens = getattr(cfg, "train_new_action_tokens", False)
++    if learn_new_tokens and (action_token_ids is None or len(set(action_token_ids)) != 256):
++        raise ValueError("train_new_action_tokens requires 256 distinct action token IDs")
++    if cfg.resume:
++        adapter_dir = Path(cfg.resume_checkpoint_dir) / "lora_adapter"
++        saved_config = LoraConfig.from_pretrained(adapter_dir, local_files_only=True)
++        if ("visual" in (saved_config.modules_to_save or [])) != full_vision:
++            raise ValueError("Resume adapter vision_finetune_mode mismatch; start a separate run")
++        print(f"Loading trainable LoRA adapter from checkpoint: {adapter_dir}", flush=True)
++        restored = PeftModel.from_pretrained(vla, adapter_dir, is_trainable=True, local_files_only=True)
++        saved = restored.peft_config["default"]
++        saved_tokens = getattr(saved, "trainable_token_indices", None)
++        saved_targets = getattr(saved, "target_modules", None) or []
++        if isinstance(saved_targets, str):
++            saved_targets = [saved_targets]
++        saved_head_lora = any(name.rsplit(".", 1)[-1] == "lm_head" for name in saved_targets)
++        if learn_new_tokens and (
++            saved_tokens != {"model.embed_tokens": list(action_token_ids)} or not saved_head_lora
++        ):
++            raise ValueError("Resume adapter does not match train_new_action_tokens=True; start a separate run")
++        if not learn_new_tokens and (saved_tokens or saved_head_lora):
++            raise ValueError("Resume adapter does not match train_new_action_tokens=False; start a separate run")
++        return restored
++    # PEFT's all-linear shorthand excludes the output embedding / lm_head.
++    # Optional vocabulary-adaptation ablation. A base-model comparison must
++    # use the same setting for both bases; no model-specific automatic enabling.
++    target_modules = "all-linear"
++    token_indices = None
++    if learn_new_tokens:
++        target_modules = [name for name, module in vla.named_modules() if isinstance(module, torch.nn.Linear)]
++        token_indices = {"model.embed_tokens": list(action_token_ids)}
++    if full_vision:
++        # Full paths prevent matching language/vision layers by a shared suffix.
++        # Retain the existing projector LoRA; native embedding/head stay frozen.
++        target_modules = [
++            name for name, module in vla.named_modules()
++            if isinstance(module, torch.nn.Linear) and not name.startswith("visual.")
++            and (learn_new_tokens or module is not vla.get_output_embeddings())
++        ]
++    lora_config = LoraConfig(
++        r=cfg.lora_rank,
++        lora_alpha=min(cfg.lora_rank, 16),
++        lora_dropout=cfg.lora_dropout,
++        target_modules=target_modules,
++        trainable_token_indices=token_indices,
++        modules_to_save=["visual"] if full_vision else None,
++        init_lora_weights="gaussian",
++    )
++    return get_peft_model(vla, lora_config)
++
++
++def optimizer_param_groups(vla, cfg, auxiliary_params=()):
++    """Partition by parameter identity; keep legacy optimizer layout unchanged."""
++    trainable = [p for p in vla.parameters() if p.requires_grad]
++    auxiliary = [p for p in auxiliary_params if p.requires_grad]
++    if getattr(cfg, "vision_finetune_mode", "lora") != "full":
++        return [{"params": trainable + auxiliary, "lr": cfg.learning_rate}]
++    model = vla.module if hasattr(vla, "module") else vla
++    visual = [p for p in model.get_base_model().visual.parameters() if p.requires_grad]
++    if not visual:
++        raise ValueError("Full vision tuning selected but no trainable visual weights found")
++    vision_lr = getattr(cfg, "vision_learning_rate", None)
++    if vision_lr is None or not 0 < vision_lr < float("inf"):
++        raise ValueError("Full vision tuning requires a finite positive vision_learning_rate")
++    vision_ids = {id(p) for p in visual}
++    return [
++        {"params": [p for p in trainable if id(p) not in vision_ids] + auxiliary,
++         "lr": cfg.learning_rate, "name": "backbone_and_aux"},
++        {"params": visual, "lr": vision_lr, "name": "vision"},
++    ]
++
++
+ @draccus.wrap()
+ def finetune(cfg: FinetuneConfig) -> None:
+@@ -810,7 +1047,75 @@ def finetune(cfg: FinetuneConfig) -> None:
+     """
+     assert cfg.use_lora, "Only LoRA fine-tuning is supported. Please set --use_lora=True!"
+-    assert not (cfg.use_l1_regression and cfg.use_diffusion), (
+-        "Cannot do both L1 regression and diffusion. Please pick one of them!"
+-    )
++    if cfg.vision_finetune_mode not in {"lora", "full"}:
++        raise ValueError("vision_finetune_mode must be lora or full")
++    if cfg.vision_finetune_mode == "full":
++        if cfg.vision_learning_rate is None or not 0 < cfg.vision_learning_rate < float("inf"):
++            raise ValueError("Full vision tuning requires a finite positive vision_learning_rate")
++        if cfg.use_film:
++            raise ValueError("Full native visual tuning cannot be combined with FiLM")
++    elif cfg.vision_learning_rate is not None:
++        raise ValueError("vision_learning_rate is only used with vision_finetune_mode=full")
++    if sum((cfg.use_l1_regression, cfg.use_diffusion, cfg.use_flow_matching, cfg.use_discrete_diffusion, cfg.use_tweedie, bool(cfg.decimal_d3pm_config), bool(cfg.basis_config), bool(cfg.soft_feedback_config))) > 1:
++        raise ValueError("Select exactly one action objective")
++    if cfg.soft_feedback_config:
++        from dream_robotwin.soft_feedback.config import load_method, method_identity
++        soft_feedback_method = load_method(cfg.soft_feedback_config)
++        cfg._soft_feedback_method = soft_feedback_method
++        expected_images = len(soft_feedback_method.get(
++            "image_observation_keys", ["image_primary", "image_left_wrist", "image_right_wrist"]
++        ))
++        if cfg.train_new_action_tokens or cfg.use_film or not cfg.use_proprio or cfg.num_images_in_input != expected_images:
++            raise ValueError(f"Soft feedback requires frozen native vocabulary, {expected_images} configured RGBs, proprio and no FiLM")
++        if cfg.resume:
++            saved = json.loads((Path(cfg.resume_checkpoint_dir) / "soft_feedback.json").read_text())
++            current_identity = method_identity(soft_feedback_method)
++            legacy_method = dict(soft_feedback_method)
++            # Older continuous-V5 checkpoints used a human-readable ``half_*``
++            # spelling for this training-state label.  It is provenance-only;
++            # accept it when every loss/data/refinement field is unchanged.
++            if legacy_method.get("training_state") == (
++                    "0.5_all_mask_initialization_0.5_uniform_t_self_trajectory_endpoint"):
++                legacy_method["training_state"] = "half_all_mask_initialization_half_uniform_t_self_trajectory_endpoint"
++            compatible_identity = method_identity(legacy_method)
++            if saved["identity"] not in (current_identity, compatible_identity):
++                raise ValueError("Soft feedback resume identity mismatch")
++    if cfg.basis_config:
++        from basis_vla.config import load_method, method_identity
++        basis_method = load_method(cfg.basis_config)
++        cfg._basis_method = basis_method
++        if cfg.train_new_action_tokens or cfg.use_film:
++            raise ValueError("Basis uses the existing vocabulary and no FiLM")
++        if cfg.resume:
++            saved_basis = json.loads((Path(cfg.resume_checkpoint_dir) / "basis_vla.json").read_text())
++            if saved_basis["identity"] != method_identity(basis_method):
++                raise ValueError("Basis resume method/scales/tokenizer mismatch")
++    if cfg.decimal_d3pm_config:
++        from dream_robotwin.d3pm.runtime import read_method, method_identity
++        decimal_method = read_method(cfg.decimal_d3pm_config)
++        cfg._decimal_d3pm_method = decimal_method
++        if cfg.train_new_action_tokens or cfg.use_film:
++            raise ValueError("Decimal D3PM baseline uses frozen native vocabulary and no FiLM")
++        if cfg.resume:
++            saved_decimal = json.loads((Path(cfg.resume_checkpoint_dir) / "decimal_d3pm.json").read_text())
++            if saved_decimal["identity"] != method_identity(decimal_method):
++                raise ValueError("Decimal D3PM resume method/codec mismatch")
++    if cfg.use_tweedie and cfg.tweedie_bins < 2:
++        raise ValueError("tweedie_bins must be at least 2")
++    if cfg.rlds_cpu_threads is not None and cfg.rlds_cpu_threads < 1:
++        raise ValueError("rlds_cpu_threads must be positive")
++    if min(cfg.batch_size, cfg.grad_accumulation_steps, cfg.max_steps, cfg.save_freq, cfg.log_freq, cfg.wandb_log_freq) < 1:
++        raise ValueError("batch/accumulation/max_steps/save/log frequencies must be positive")
++    if cfg.epoch is not None and cfg.epoch < 1:
++        raise ValueError("epoch must be a positive integer when provided")
++    if cfg.save_total_limit is not None and cfg.save_total_limit < 1:
++        raise ValueError("save_total_limit must be a positive integer when provided")
++    if cfg.resume and not cfg.resume_checkpoint_dir:
++        raise ValueError("resume requires resume_checkpoint_dir; vla_path must still identify the base model")
++    start_step = cfg.resume_step if cfg.resume else 0
++    if start_step is None or start_step < 0:
++        raise ValueError("resume_step must be non-negative when resuming")
++    if start_step >= cfg.max_steps:
++        print(f"Checkpoint step {start_step} already reaches max_steps={cfg.max_steps}; nothing to train.", flush=True)
++        return
+ 
+     # Trim trailing forward slash ('/') in VLA path if it exists
+@@ -821,7 +1126,8 @@ def finetune(cfg: FinetuneConfig) -> None:
+     run_id = get_run_id(cfg)
+ 
+-    # Create experiment run directory
+-    run_dir = cfg.run_root_dir / run_id
+-    os.makedirs(run_dir, exist_ok=True)
++    # Checkpoints live directly below the configured output root and are named
++    # ``checkpoint-N``.  The run ID remains a W&B identifier only.
++    checkpoint_root = cfg.run_root_dir
++    os.makedirs(checkpoint_root, exist_ok=True)
+ 
+     # GPU setup
+@@ -830,4 +1136,22 @@ def finetune(cfg: FinetuneConfig) -> None:
+     torch.cuda.set_device(device_id)
+     torch.cuda.empty_cache()
++    rank_seed = cfg.seed + distributed_state.process_index
++    if cfg.resume:
++        manifest_path = Path(cfg.resume_checkpoint_dir) / "training_state.json"
++        if manifest_path.is_file():
++            manifest = json.loads(manifest_path.read_text())
++            if cfg.allow_world_size_resume and manifest["world_size"] != distributed_state.num_processes:
++                rank_seed += start_step
++            elif manifest["world_size"] == distributed_state.num_processes:
++                rank_path = Path(cfg.resume_checkpoint_dir) / f"rank_{distributed_state.process_index}.pt"
++                if rank_path.is_file():
++                    rank_state = torch.load(rank_path, map_location="cpu", weights_only=False)
++                    if rank_state.get("data_seed") is not None:
++                        rank_seed = rank_state["data_seed"]
++    random.seed(rank_seed)
++    np.random.seed(rank_seed)
++    torch.manual_seed(rank_seed)
++    import tensorflow as tf
++    tf.random.set_seed(rank_seed)
+ 
+     # Initialize wandb logging
+@@ -871,14 +1195,22 @@ def finetune(cfg: FinetuneConfig) -> None:
+ 
+     # Wait for model files to be synced
+-    dist.barrier()
++    # During a coordinated handoff the controller waits for all CPU-loaded
++    # ranks. Defer NCCL's first CUDA allocation until old workers have exited.
++    # Model files are already local; this barrier otherwise allocates buffers
++    # alongside the still-running old trainer on almost-full GPUs.
++    if not os.environ.get("DREAM_HANDOFF_DIR"):
++        dist.barrier()
+ 
+     # Load processor and VLA
+-    processor = AutoProcessor.from_pretrained(cfg.vla_path, trust_remote_code=True)
++    processor_path = cfg.resume_checkpoint_dir if cfg.resume else cfg.vla_path
++    processor = AutoProcessor.from_pretrained(processor_path, trust_remote_code=True)
+     processor.image_processor.size['min_pixels'] = cfg.patches * 28 * 28
+     processor.image_processor.min_pixels = cfg.patches * 28 * 28
+     print(f"vocab size: {len(processor.tokenizer)}")
+-    processor.tokenizer.add_tokens([f"<|action_{n}|>" for n in range(256)])
++    if not (cfg.decimal_d3pm_config or cfg.basis_config or cfg.soft_feedback_config):
++        processor.tokenizer.add_tokens([f"<|action_{n}|>" for n in range(256)])
+     print(f"vocab size after adding action tokens: {len(processor.tokenizer)}")
+-    vla = load_dream_vla(cfg.vla_path).to(device_id)
++    vla = load_dream_vla(cfg.vla_path, attention_implementation=cfg.attention_implementation)
++    vla = vla.to(device_id)
+ 
+     # Set number of images in VLA input
+@@ -887,14 +1219,15 @@ def finetune(cfg: FinetuneConfig) -> None:
+     # LoRA setup
+     if cfg.use_lora:
+-        lora_config = LoraConfig(
+-            r=cfg.lora_rank,
+-            lora_alpha=min(cfg.lora_rank, 16),
+-            lora_dropout=cfg.lora_dropout,
+-            target_modules="all-linear",
+-            init_lora_weights="gaussian",
+-        )
+-        vla = get_peft_model(vla, lora_config)
++        action_token_ids = processor.tokenizer.convert_tokens_to_ids([f"<|action_{n}|>" for n in range(256)])
++        vla = setup_lora(vla, cfg, action_token_ids=action_token_ids)
+         vla.print_trainable_parameters()
+ 
++    if cfg.gradient_checkpointing:
++        checkpointed_vla = vla.get_base_model() if hasattr(vla, "get_base_model") else vla
++        checkpointed_vla.gradient_checkpointing_enable(
++            gradient_checkpointing_kwargs={"use_reentrant": False}
++        )
++        print("Gradient checkpointing enabled (use_reentrant=False)")
++
+     # FiLM setup
+     if cfg.use_film:
+@@ -910,5 +1243,7 @@ def finetune(cfg: FinetuneConfig) -> None:
+         count_parameters(vla.vision_backbone, "vla.vision_backbone (post-wrap)")
+         if cfg.resume:
+-            state_dict = load_checkpoint("vision_backbone", cfg.vla_path, cfg.resume_step)
++            state_dict = load_checkpoint(
++                "vision_backbone", cfg.resume_checkpoint_dir or cfg.vla_path, cfg.resume_step
++            )
+             vla.model.vision_backbone.load_state_dict(state_dict)
+         vla.model.vision_backbone = vla.model.vision_backbone.to(device_id)
+@@ -976,4 +1311,17 @@ def finetune(cfg: FinetuneConfig) -> None:
+         )
+ 
++    if cfg.use_tweedie:
++        raise ValueError("This patch only supports SSD-VLA soft feedback")
++    if cfg.use_tweedie:
++        action_head = init_module(
++            TweedieActionHead, "action_head", cfg, device_id,
++            {"input_dim": llm_dim, "bins": cfg.tweedie_bins},
++            to_bf16=True,
++        )
++        noisy_action_projector = init_module(
++            TweedieActionProjector, "noisy_action_projector", cfg, device_id,
++            {"llm_dim": llm_dim, "bins": cfg.tweedie_bins}, to_bf16=True,
++        )
++
+     # Get number of vision patches, 224*224/28/28 = 64 tokens per image
+     NUM_PATCHES = cfg.patches * cfg.num_images_in_input
+@@ -986,16 +1334,62 @@ def finetune(cfg: FinetuneConfig) -> None:
+ 
+     # Instantiate optimizer
+-    trainable_params = [param for param in vla.parameters() if param.requires_grad]
+-    if cfg.use_l1_regression or cfg.use_diffusion:
+-        trainable_params += [param for param in action_head.parameters() if param.requires_grad]
+-    if cfg.use_diffusion:
+-        trainable_params += [param for param in noisy_action_projector.parameters() if param.requires_grad]
++    auxiliary_params = []
++    if cfg.use_l1_regression or cfg.use_diffusion or cfg.use_flow_matching or cfg.use_tweedie:
++        auxiliary_params += [param for param in action_head.parameters() if param.requires_grad]
++    if cfg.use_diffusion or cfg.use_flow_matching or cfg.use_tweedie:
++        auxiliary_params += [param for param in noisy_action_projector.parameters() if param.requires_grad]
+     if cfg.use_proprio:
+-        trainable_params += [param for param in proprio_projector.parameters() if param.requires_grad]
+-    print(f"# total trainable params: {sum(p.numel() for p in trainable_params)}")
+-    optimizer = AdamW(trainable_params, lr=cfg.learning_rate)
++        auxiliary_params += [param for param in proprio_projector.parameters() if param.requires_grad]
++    official_softmask = bool(cfg.soft_feedback_config and soft_feedback_method.get("protocol") in
++                            ("official_soft_mask_v1", "structural_soft_mask_v4", "official_soft_mask_v3_fixed",
++                             "structural_soft_mask_v4_fixed", "official_soft_mask_v5", "self_refinement_v5",
++                             "self_refinement_v5_continuous", "self_refinement_v5_2f_fullmask",
++                             "self_refinement_v5_2f_expert_init", "distribution_denoising_v6",
++                             "v7_refinement", "v7_denoising", "self_refinement_v7_2f_fullmask",
++                             "self_refinement_v7_2f_expert_init"))
++    refinement_softmask = official_softmask and soft_feedback_method.get("protocol") in (
++        "self_refinement_v5", "self_refinement_v5_continuous", "self_refinement_v5_2f_fullmask",
++        "self_refinement_v5_2f_expert_init", "distribution_denoising_v6", "v7_refinement", "v7_denoising",
++        "self_refinement_v7_2f_fullmask", "self_refinement_v7_2f_expert_init")
++    fixed_softmask = official_softmask and soft_feedback_method.get("protocol") in (
++        "official_soft_mask_v3_fixed", "structural_soft_mask_v4_fixed")
++    structural_softmask = official_softmask and soft_feedback_method.get("protocol") in (
++        "structural_soft_mask_v4", "structural_soft_mask_v4_fixed")
++    fixed_noise_label = "v4-fixed-noise" if structural_softmask else "v3-fixed-noise"
++    denoising_v6 = refinement_softmask and soft_feedback_method["protocol"] in ("distribution_denoising_v6", "v7_denoising")
++    v7 = refinement_softmask and soft_feedback_method["protocol"] in ("v7_refinement", "v7_denoising")
++    refinement_label = (("v7-graph-denoising" if denoising_v6 else "v7-graph-refinement") if v7 else
++                        "v6-direct-denoising" if denoising_v6 else "v5-continuous-refinement")
++    if refinement_softmask:
++        print(f"[{refinement_label}] " + json.dumps(soft_feedback_method["refinement"]) +
++              f" initialization_probability=0.5 direct_expert_input={denoising_v6} all_fields=true loss_weight=1 "
++              f"vision={cfg.vision_finetune_mode} vision_lr={cfg.vision_learning_rate}", flush=True)
++    if fixed_softmask:
++        sm = soft_feedback_method["soft_mask"]
++        print(f"[{fixed_noise_label}] raw_t=Uniform({sm['min_prob']},{sm['max_prob']}) "
++              f"epsilon={soft_feedback_method['noise_epsilon']} t=clamp_min(raw_t,epsilon) "
++              "p_mask=epsilon+(1-epsilon)*t loss_weight=1/t; no allMASK mixture", flush=True)
++    if official_softmask:
++        from dream_robotwin.soft_feedback.runtime import create_training_codec
++        from dream_robotwin.soft_mask.runtime import create_trainer
++        action_tokenizer = create_training_codec(processor.tokenizer, soft_feedback_method,
++                                                checkpoint=cfg.resume_checkpoint_dir if cfg.resume else None)
++        cfg._official_softmask_trainer = create_trainer(
++            vla, action_tokenizer, proprio_projector, learning_rate=cfg.learning_rate,
++            vision_learning_rate=cfg.vision_learning_rate,
++            checkpoint=cfg.resume_checkpoint_dir if cfg.resume and soft_feedback_method["feedback"] == "soft_mask" else None)
++        # Reuse the upstream optimizer groups, including the head's 1e-2 LR.
++        optimizer = cfg._official_softmask_trainer.create_optimizer()
++        groups = optimizer.param_groups
++    else:
++        groups = optimizer_param_groups(vla, cfg, auxiliary_params)
++        optimizer = AdamW(groups, lr=cfg.learning_rate)
++    print(f"# total trainable params: {sum(p.numel() for group in groups for p in group['params'])}")
++    for group in groups:
++        print(f"[trainable] {group.get('name', 'all')}: "
++              f"params={sum(p.numel() for p in group['params'])} lr={group['lr']:.8g}", flush=True)
+ 
+     # Record original learning rate
+-    original_lr = optimizer.param_groups[0]["lr"]
++    original_lrs = [group["lr"] for group in optimizer.param_groups]
+ 
+     # Create learning rate scheduler
+@@ -1007,5 +1401,18 @@ def finetune(cfg: FinetuneConfig) -> None:
+ 
+     # Create Action Tokenizer
+-    action_tokenizer = ActionTokenizer(processor.tokenizer)
++    if cfg.soft_feedback_config:
++        if not official_softmask:
++            from dream_robotwin.soft_feedback.runtime import create_training_codec
++            action_tokenizer = create_training_codec(processor.tokenizer, soft_feedback_method,
++                                                    checkpoint=cfg.resume_checkpoint_dir if cfg.resume else None)
++        cfg._soft_feedback_codec = action_tokenizer
++    elif cfg.basis_config:
++        from dream_robotwin.basis.runtime import BasisActionTokenizer
++        action_tokenizer = BasisActionTokenizer(processor.tokenizer, basis_method)
++    elif cfg.decimal_d3pm_config:
++        from dream_robotwin.d3pm.runtime import DecimalActionTokenizer
++        action_tokenizer = DecimalActionTokenizer(processor.tokenizer, decimal_method)
++    else:
++        action_tokenizer = ActionTokenizer(processor.tokenizer)
+ 
+     # Load Fine-tuning Dataset =>> note that we use an RLDS-formatted dataset following Open X-Embodiment by default.
+@@ -1029,5 +1436,16 @@ def finetune(cfg: FinetuneConfig) -> None:
+ 
+     # Create training and optional validation datasets
+-    batch_transform = DreamRLDSBatchTransform(
++    print(f"Data CPU budget per rank: tf.data={cfg.rlds_cpu_threads or 'upstream default'}, PyTorch num_workers=0", flush=True)
++    batch_transform_class = DreamRLDSBatchTransform
++    if cfg.soft_feedback_config:
++        from dream_robotwin.soft_feedback.runtime import SoftFeedbackBatchTransform
++        batch_transform_class = SoftFeedbackBatchTransform
++    elif cfg.basis_config:
++        from dream_robotwin.basis.runtime import BasisBatchTransform
++        batch_transform_class = BasisBatchTransform
++    elif cfg.decimal_d3pm_config:
++        from dream_robotwin.d3pm.runtime import DecimalBatchTransform
++        batch_transform_class = DecimalBatchTransform
++    batch_transform = batch_transform_class(
+         action_tokenizer,
+         processor,
+@@ -1042,4 +1460,7 @@ def finetune(cfg: FinetuneConfig) -> None:
+         shuffle_buffer_size=cfg.shuffle_buffer_size,
+         image_aug=cfg.image_aug,
++        cpu_threads=cfg.rlds_cpu_threads,
++        checkpointable=True,
++        seed=rank_seed,
+     )
+     if cfg.use_val_set:
+@@ -1052,12 +1473,23 @@ def finetune(cfg: FinetuneConfig) -> None:
+             image_aug=cfg.image_aug,
+             train=False,
++            cpu_threads=cfg.rlds_cpu_threads,
+         )
+ 
+     # [Important] Save dataset statistics so that we can unnormalize actions during inference
+     if distributed_state.is_main_process:
+-        save_dataset_statistics(train_dataset.dataset_statistics, run_dir)
++        save_dataset_statistics(train_dataset.dataset_statistics, checkpoint_root)
+ 
+     # Create collator and dataloader
+-    collator = PaddedCollatorForActionPrediction(
++    collator_class = PaddedCollatorForActionPrediction
++    if cfg.soft_feedback_config:
++        from dream_robotwin.soft_feedback.runtime import SoftFeedbackCollator
++        collator_class = SoftFeedbackCollator
++    elif cfg.basis_config:
++        from dream_robotwin.basis.runtime import BasisCollator
++        collator_class = BasisCollator
++    elif cfg.decimal_d3pm_config:
++        from dream_robotwin.d3pm.runtime import DecimalCollator
++        collator_class = DecimalCollator
++    collator = collator_class(
+         processor.tokenizer.model_max_length, processor.tokenizer.pad_token_id, padding_side="right"
+     )
+@@ -1069,4 +1501,43 @@ def finetune(cfg: FinetuneConfig) -> None:
+         num_workers=0,  # Important: Set to 0 if using RLDS, which uses its own parallelism
+     )
++    # Isolate DataLoader's iterator base seed from model dropout/noise RNG.
++    dataloader.generator = torch.Generator().manual_seed(cfg.seed)
++    batches_per_epoch = max(1, math.ceil(len(train_dataset) / cfg.batch_size))
++    signature = training_signature(cfg, train_dataset, distributed_state.num_processes)
++    batches_seen = start_step * cfg.grad_accumulation_steps
++    epoch_checkpoint_saved = False
++    if cfg.resume:
++        restored = load_training_state(
++            cfg.resume_checkpoint_dir, optimizer=optimizer, scheduler=scheduler,
++            dataset=train_dataset, signature=signature, expected_step=start_step,
++            rank=distributed_state.process_index, world_size=distributed_state.num_processes,
++            allow_batch_geometry_resume=cfg.allow_batch_geometry_resume,
++            allow_world_size_resume=cfg.allow_world_size_resume,
++            allow_runtime_resume=cfg.allow_runtime_resume,
++        )
++        if restored is not None:
++            batches_seen = restored["batches_seen"]
++            epoch_checkpoint_saved = cfg.epoch is not None and restored["epoch_checkpoint_saved"] == cfg.epoch
++            if distributed_state.is_main_process:
++                if restored["data_rng_restored"]:
++                    status = "Full training state restored"
++                    details = "optimizer/scheduler/RNG/RLDS restored"
++                else:
++                    status = "Training continued with fresh runtime/data RNG"
++                    details = f"optimizer/scheduler restored; fresh RNG/RLDS, rank seed={rank_seed}"
++                print(f"{status}: step={start_step}, batches={batches_seen}, "
++                      f"lr={optimizer.param_groups[0]['lr']:.8g}; {details}.", flush=True)
++        elif distributed_state.is_main_process:
++            print("LEGACY weights-only resume: optimizer/scheduler/RNG/data position were not saved. "
++                  "The next checkpoint will contain full training state; old step numbers were approximate.", flush=True)
++    if distributed_state.is_main_process:
++        print(f"Training schedule: dataset_samples={len(train_dataset)}, batch_size_per_process={cfg.batch_size}, "
++              f"batches_per_epoch={batches_per_epoch}, grad_accumulation_steps={cfg.grad_accumulation_steps}, "
++              f"max_steps={cfg.max_steps}, resume_step={start_step}, remaining_steps={cfg.max_steps-start_step}",
++              flush=True)
++        if cfg.epoch is not None:
++            target = math.ceil(cfg.epoch * batches_per_epoch / cfg.grad_accumulation_steps)
++            print(f"Epoch checkpoint target: epoch={cfg.epoch}, completed_update={target}, "
++                  f"epoch_scope=from_training_start; training continues through max_steps={cfg.max_steps}", flush=True)
+     if cfg.use_val_set:
+         val_batch_size = cfg.batch_size
+@@ -1088,9 +1559,47 @@ def finetune(cfg: FinetuneConfig) -> None:
+         "next_actions_l1_loss": deque(maxlen=cfg.grad_accumulation_steps),
+     }
+-    # Start training
+-    with tqdm.tqdm(total=cfg.max_steps, leave=False) as progress:
++    if refinement_softmask:
++        for name in ("soft_ce", "magnitude_mse", "magnitude_locality", "action_mse", "model_calls",
++                     "noise_t" if denoising_v6 else "trajectory_step", "refinement_t", "mask_embedding_weight", "initialization_batch",
++                     "supervised_fraction", "time_weight", "full_mask_ratio"):
++            recent_metrics[name] = deque(maxlen=cfg.grad_accumulation_steps)
++        if v7:
++            for name in ("noise_t", "graph_tau"):
++                recent_metrics[name] = deque(maxlen=cfg.grad_accumulation_steps)
++    elif official_softmask:
++        for name in ("soft_ce", "magnitude_mse", "magnitude_locality", "action_mse", "model_calls",
++                     "p_mask", "masked_fraction", "time_weight", "softmasking_on", "transparency_scale",
++                     "transparency_centre", "transparency_steepness"):
++            # Both ranks and all batches have the same set of metric keys.
++            if name.startswith("transparency_") and soft_feedback_method["feedback"] == "masked":
++                continue
++            if (structural_softmask
++                    and name in ("transparency_centre", "transparency_steepness")):
++                continue
++            recent_metrics[name] = deque(maxlen=cfg.grad_accumulation_steps)
++        if structural_softmask and soft_feedback_method["feedback"] == "soft_mask":
++            for name in ("structural_ambiguity_mean", "feedback_lambda_mean", "feedback_lambda_max"):
++                recent_metrics[name] = deque(maxlen=cfg.grad_accumulation_steps)
++        if fixed_softmask:
++            for name in ("noise_t", "allmask_fraction"):
++                recent_metrics[name] = deque(maxlen=cfg.grad_accumulation_steps)
++    # global_step counts COMPLETED optimizer updates (first update = 1).
++    global_step = start_step
++    lora_input_context = nullcontext()
++    if os.environ.get("DREAM_LORA_AUTOCAST_INPUTS", "0") == "1":
++        if not official_softmask or not torch.cuda.is_available():
++            raise ValueError("DREAM_LORA_AUTOCAST_INPUTS requires the CUDA Soft-Mask bridge")
++        # The bridge always uses CUDA bf16 autocast, including checkpoint
++        # recomputation. Let autocast handle LoRA's linear inputs instead of
++        # allocating a temporary fp32 copy before casting straight back to bf16.
++        # Keep this official PEFT context active through backward/validation.
++        from peft.helpers import disable_input_dtype_casting
++        lora_input_context = disable_input_dtype_casting(vla)
++        print("[memory] PEFT input dtype casting disabled; CUDA bf16 autocast retained", flush=True)
++    with tqdm.tqdm(total=cfg.max_steps, initial=start_step, leave=False,
++                   disable=not distributed_state.is_main_process) as progress, lora_input_context:
+         vla.train()
+-        optimizer.zero_grad()
+-        for batch_idx, batch in enumerate(dataloader):
++        optimizer.zero_grad(set_to_none=True)
++        for batch in dataloader:
+             # Compute training metrics and loss
+             loss, metrics = run_forward_pass(
+@@ -1106,72 +1615,75 @@ def finetune(cfg: FinetuneConfig) -> None:
+                 use_discrete_diffusion=cfg.use_discrete_diffusion,
+                 use_flow_matching=cfg.use_flow_matching,
++                use_tweedie=cfg.use_tweedie,
+                 use_proprio=cfg.use_proprio,
+                 use_film=cfg.use_film,
+-                reweighting=cfg.reweighting
++                reweighting=cfg.reweighting,
++                full_mask_ratio=cfg.full_mask_ratio,
+             )
+ 
+-            # Normalize loss to account for gradient accumulation
+-            normalized_loss = loss / cfg.grad_accumulation_steps
+-
+-            # Backward pass
+-            normalized_loss.backward()
+-
+-            # Store recent train metrics
++            (loss / cfg.grad_accumulation_steps).backward()
++            batches_seen += 1
+             for metric_name, value in metrics.items():
+                 if metric_name in recent_metrics:
+                     recent_metrics[metric_name].append(value)
+-
+-            # Compute gradient step index
+-            gradient_step_idx = batch_idx // cfg.grad_accumulation_steps
+-
+-            # Compute smoothened train metrics
++            # Log, validate and save only after a complete accumulation window.
++            if batches_seen % cfg.grad_accumulation_steps:
++                continue
++            if cfg.lr_warmup_steps > 0 and global_step < cfg.lr_warmup_steps:
++                lr_progress = (global_step + 1) / cfg.lr_warmup_steps
++                for param_group, original_lr in zip(optimizer.param_groups, original_lrs):
++                    param_group["lr"] = original_lr * (0.1 + 0.9 * lr_progress)
++            applied_lr = optimizer.param_groups[0]["lr"]
++            vision_lr = optimizer.param_groups[1]["lr"] if cfg.vision_finetune_mode == "full" else None
++            optimizer.step()
++            scheduler.step()
++            optimizer.zero_grad(set_to_none=True)
++            global_step += 1
++            log_step = global_step
++            # Mean raw loss across accumulation AND ranks, not divided loss.
+             smoothened_metrics = compute_smoothened_metrics(recent_metrics)
+-
+-            # Push Metrics to W&B (every wandb_log_freq gradient steps)
+-            log_step = gradient_step_idx if not cfg.resume else cfg.resume_step + gradient_step_idx
+-            if distributed_state.is_main_process and log_step % cfg.wandb_log_freq == 0:
+-                log_metrics_to_wandb(smoothened_metrics, "VLA Train", log_step, wandb)
+-
+-            # [If applicable] Linearly warm up learning rate from 10% to 100% of original
+-            if cfg.lr_warmup_steps > 0:
+-                lr_progress = min((gradient_step_idx + 1) / cfg.lr_warmup_steps, 1.0)  # Cap at 1.0
+-                current_lr = original_lr * (0.1 + 0.9 * lr_progress)
+-                for param_group in optimizer.param_groups:
+-                    param_group["lr"] = current_lr
+-
+-            if distributed_state.is_main_process and gradient_step_idx % cfg.wandb_log_freq == 0:
+-                # Log the learning rate
+-                # Make sure to do this AFTER any learning rate modifications (e.g., warmup/decay)
+-                wandb.log(
+-                    {
+-                        "VLA Train/Learning Rate": scheduler.get_last_lr()[0],
+-                    },
+-                    step=log_step,
+-                )
+-
+-            # Optimizer and LR scheduler step
+-            if (batch_idx + 1) % cfg.grad_accumulation_steps == 0:
+-                optimizer.step()
+-                scheduler.step()
+-                optimizer.zero_grad()
+-                progress.update()
+-
+-            # Save model checkpoint: either keep latest checkpoint only or all checkpoints
+-            if gradient_step_idx > 0 and log_step % cfg.save_freq == 0:
+-                save_training_checkpoint(
+-                    cfg=cfg,
+-                    run_dir=run_dir,
+-                    log_step=log_step,
+-                    vla=vla,
+-                    processor=processor,
+-                    proprio_projector=proprio_projector,
+-                    noisy_action_projector=noisy_action_projector,
+-                    action_head=action_head,
+-                    train_dataset=train_dataset,
+-                    distributed_state=distributed_state,
+-                )
+-
+-            # Test model on validation set
+-            if cfg.use_val_set and log_step > 0 and log_step % cfg.val_freq == 0:
++            metric_keys = sorted(smoothened_metrics)
++            metric_values = torch.tensor([smoothened_metrics[key] for key in metric_keys],
++                                         dtype=torch.float32, device=device_id)
++            dist.all_reduce(metric_values, op=dist.ReduceOp.SUM)
++            metric_values /= distributed_state.num_processes
++            smoothened_metrics = dict(zip(metric_keys, metric_values.tolist()))
++            progress.update()
++            if distributed_state.is_main_process:
++                mean_loss = smoothened_metrics["loss_value"]
++                progress.set_postfix(loss=f"{mean_loss:.5f}", lr=f"{applied_lr:.3g}")
++                if global_step == start_step + 1 or global_step % cfg.log_freq == 0 or global_step == cfg.max_steps:
++                    print(f"[train] step={global_step}/{cfg.max_steps} loss={mean_loss:.6f} "
++                          f"lr={applied_lr:.8g} epoch={batches_seen/batches_per_epoch:.4f}"
++                          + (f" vision_lr={vision_lr:.8g}" if vision_lr is not None else ""), flush=True)
++                    if refinement_softmask:
++                        print(f"[{refinement_label}] optimizer_batch_means " + " ".join(
++                            f"{key}={smoothened_metrics[key]:.6g}" for key in (
++                                "noise_t" if denoising_v6 else "refinement_t", "mask_embedding_weight", "initialization_batch",
++                                "model_calls", "supervised_fraction", "time_weight")
++                        ), flush=True)
++                    elif official_softmask:
++                        print("[official-soft-mask] " + " ".join(
++                            f"{key}={smoothened_metrics[key]:.6g}" for key in (
++                                "p_mask", "masked_fraction", "model_calls", "softmasking_on")
++                        ), flush=True)
++                        if fixed_softmask:
++                            print(f"[{fixed_noise_label}] optimizer_batch_means " + " ".join(
++                                f"{key}={smoothened_metrics[key]:.6g}" for key in (
++                                    "noise_t", "p_mask", "masked_fraction", "allmask_fraction", "time_weight")
++                            ), flush=True)
++                        if structural_softmask and soft_feedback_method["feedback"] == "soft_mask":
++                            print("[structural-soft-mask] " + " ".join(
++                                f"{key}={smoothened_metrics[key]:.6g}" for key in (
++                                    "transparency_scale", "structural_ambiguity_mean", "feedback_lambda_mean",
++                                    "feedback_lambda_max") if key in smoothened_metrics), flush=True)
++                if global_step % cfg.wandb_log_freq == 0:
++                    log_metrics_to_wandb(smoothened_metrics, "VLA Train", global_step, wandb)
++                    wandb.log({"VLA Train/Learning Rate": applied_lr}, step=global_step)
++                    if vision_lr is not None:
++                        wandb.log({"VLA Train/Vision Learning Rate": vision_lr}, step=global_step)
++
++            if cfg.use_val_set and global_step % cfg.val_freq == 0:
++                training_rng = capture_rng_state()
+                 run_validation(
+                     vla=vla,
+@@ -1188,10 +1700,36 @@ def finetune(cfg: FinetuneConfig) -> None:
+                     val_time_limit=cfg.val_time_limit,
+                 )
+-                # Set model back to training mode after validation
++                restore_rng_state(training_rng)
+                 vla.train()
+ 
+-            # Stop training when max_steps is reached
+-            if log_step == cfg.max_steps:
+-                print(f"Max step {cfg.max_steps} reached! Stopping training...")
++            epoch_checkpoint_due = epoch_checkpoint_is_due(
++                batches_seen - 1, batches_per_epoch, cfg.epoch, epoch_checkpoint_saved
++            )
++            if epoch_checkpoint_due:
++                epoch_checkpoint_saved = True
++            if global_step % cfg.save_freq == 0 or epoch_checkpoint_due or global_step == cfg.max_steps:
++                save_training_checkpoint(
++                    cfg=cfg, checkpoint_root=checkpoint_root, log_step=global_step,
++                    vla=vla, processor=processor, proprio_projector=proprio_projector,
++                    noisy_action_projector=noisy_action_projector, action_head=action_head,
++                    train_dataset=train_dataset, distributed_state=distributed_state,
++                    optimizer=optimizer, scheduler=scheduler, signature=signature,
++                    batches_seen=batches_seen,
++                    epoch_checkpoint_saved=cfg.epoch if epoch_checkpoint_saved else None,
++                    checkpoint_epoch=cfg.epoch if epoch_checkpoint_due else None,
++                )
++                if fixed_softmask or refinement_softmask:
++                    from dream_robotwin.soft_mask.validation import distributed_checkpoint_validation
++                    distributed_checkpoint_validation(
++                        cfg=cfg, model=vla, processor=processor, codec=action_tokenizer,
++                        projector=proprio_projector,
++                        statistics=train_dataset.dataset_statistics[soft_feedback_method["dataset_name"]],
++                        checkpoint=checkpoint_root / f"checkpoint-{global_step}",
++                        output=checkpoint_root / "validation" / f"checkpoint-{global_step}",
++                        main_process=distributed_state.is_main_process,
++                    )
++            if global_step >= cfg.max_steps:
++                if distributed_state.is_main_process:
++                    print(f"Max step {cfg.max_steps} reached; final checkpoint saved.", flush=True)
+                 break
+ 

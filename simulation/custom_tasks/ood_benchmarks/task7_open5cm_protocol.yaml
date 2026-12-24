@@ -1,0 +1,14 @@
+id: task7_open5cm_release_withdraw_stable125_v1
+task: Task7 empty_top
+minimum_target_opening_m_inclusive: 0.05
+non_target_opening_abs_m_strictly_less_than: 0.006
+executing_gripper_open_required: true
+marker_historical_max_translation_m_strictly_less_than: 0.012
+consecutive_stable_physics_steps: 125
+executing_eef_distance_to_handle_m_strictly_greater_than: 0.13
+tracking_required: true
+notes:
+  - Only the opening threshold changes from 0.085 to 0.05 metres.
+  - Release, non-target drawer, markers and opening must hold together for 125 physics steps.
+  - Withdrawal is additionally required by the native outcome check.
+  - Expert pull distance stays 0.12 metres; this is not the success threshold.

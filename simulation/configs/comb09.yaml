@@ -1,0 +1,112 @@
+schema_version: 1
+task_name: pick_mug_bottle_prior_shift
+protocol: comb9_dual_object_language_choice_v2
+runtime:
+  assets: '${ROBOTWIN_ROOT}/assets'
+  curobo_source: '${ROBOTWIN_ROOT}/envs/curobo/src'
+scene:
+  head_camera_position:
+  - 0
+  - -0.45
+  - 1.35
+  head_camera_forward:
+  - 0
+  - 0.6
+  - -0.8
+  head_camera_left:
+  - -1
+  - 0
+  - 0
+  head_camera_intrinsics:
+    fovy: 60
+    w: 640
+    h: 480
+  planner_joint_margin_radians: 0.02
+  expert_motion_quality:
+    max_segment_joint_travel_radians: 3.141592653589793
+    wrist_endpoint_margin_radians: 0.341592653589793
+  arm: nearest_source
+  bowl_scale_multiplier: 1.7
+  bowl_srgb:
+  - 157
+  - 190
+  - 204
+  holder_srgb:
+  - 188
+  - 177
+  - 158
+  palette_candidates:
+    a:
+      label: light_blue_bowl_warm_gray_holder
+      bowl_srgb:
+      - 157
+      - 190
+      - 204
+      holder_srgb:
+      - 188
+      - 177
+      - 158
+    b:
+      label: ivory_bowl_sage_holder
+      bowl_srgb:
+      - 218
+      - 207
+      - 184
+      holder_srgb:
+      - 161
+      - 184
+      - 164
+  bowl_xy:
+  - -0.24
+  - 0.015
+  holder_xy:
+  - 0.24
+  - 0.015
+  source_xy:
+  - 0.15
+  - -0.25
+  neutral_ee:
+  - 0.24
+  - -0.25
+  - 1.08
+  grip_local_z: -0.055
+  settle_steps: 700
+  stable_steps: 125
+simulation:
+  render_freq: 0
+  episode_num: 50
+  use_seed: false
+  save_freq: 15
+  embodiment:
+  - aloha-agilex
+  embodiment_name: aloha-agilex
+  language_num: 1
+  eval_instruction: seen
+  domain_randomization:
+    random_background: false
+    cluttered_table: false
+    clean_background_rate: 1
+    random_head_camera_dis: 0
+    random_table_height: 0
+    random_light: false
+    crazy_random_light_rate: 0
+  camera:
+    head_camera_type: Task6_Head_D435
+    wrist_camera_type: D435
+    collect_head_camera: true
+    collect_wrist_camera: true
+  data_type:
+    rgb: true
+    third_view: false
+    depth: false
+    pointcloud: false
+    observer: false
+    endpose: true
+    qpos: true
+    mesh_segmentation: false
+    actor_segmentation: false
+  pcd_down_sample_num: 1024
+  pcd_crop: true
+  collect_data: true
+  eval_video_log: true
+  clear_cache_freq: 10

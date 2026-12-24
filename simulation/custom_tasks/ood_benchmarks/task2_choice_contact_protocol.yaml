@@ -1,0 +1,17 @@
+id: task2_requested_gripper_target_contact_v1
+success_protocol: task2_stable_grasp_lift5cm_tcp5cm_tilt15_hold150_v1
+contact_impulse_min: 1.0e-8
+max_inactive_tcp_displacement_m: 0.05
+max_distractor_displacement_m: 0.015
+min_inactive_gripper_open: 0.95
+min_active_joint_motion_rad: 0.1
+first_contact_policy: simultaneous_objects_are_ambiguous
+primary_choice_policy: any_target_finger_contact_with_simultaneous_constraints
+inactive_tcp_scope: current_displacement_at_contact_matching_original_success
+record_entire_episode_max_inactive_tcp: true
+require_lift: false
+require_two_finger_grasp: false
+require_gripper_closed: false
+require_bottle_upright: false
+require_sideways_body_grasp: false
+require_stable_hold: false

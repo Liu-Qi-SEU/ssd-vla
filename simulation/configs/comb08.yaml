@@ -1,0 +1,72 @@
+schema_version: 1
+task_name: task8_open_bin_drawer
+protocol: joint_bin_drawer_compact_outer_top_steel_graphite_amber_preview_v5
+runtime:
+  assets: '${ROBOTWIN_ROOT}/assets'
+  curobo_source: '${ROBOTWIN_ROOT}/envs/curobo/src'
+scene:
+  asset_root: ${SSD_VLA_ROOT}/SSD-VLA-RoboTwin/assets/custom_tasks/task8_open_bin_drawer/assets_steel_graphite_amber_v5
+  planner_joint_margin_radians: 0.02
+  expert_motion_quality:
+    max_segment_joint_travel_radians: 3.141592653589793
+  center_x: -0.032
+  unit_x: 0.115
+  drawer_y: 0.062
+  drawer_root_z: 0.74
+  drawer_scale: 0.75
+  bin_y: -0.015
+  position_jitter: 0.005
+  yaw_jitter_degrees: 2.0
+  lid_mass_kg: 0.08
+  lid_grasp_pitch_degrees: 35
+  lid_outer_approach_offset: 0.2
+  lid_outer_approach_front_clearance: 0.1
+  lid_overhead_clearance: 0.05
+  lid_lift_distance: 0.08
+  minimum_lid_lift: 0.05
+  maximum_lid_tilt_degrees: 20
+  pull_distance: 0.065
+  minimum_drawer_opening: 0.05
+  maximum_non_target_drawer_opening: 0.006
+  maximum_non_target_lid_displacement: 0.012
+  maximum_inactive_tcp_displacement: 0.05
+  stable_physics_steps: 125
+  settle_steps: 400
+simulation:
+  render_freq: 0
+  episode_num: 100
+  use_seed: false
+  save_freq: 15
+  embodiment:
+  - aloha-agilex
+  embodiment_name: aloha-agilex
+  language_num: 1
+  eval_instruction: seen
+  domain_randomization:
+    random_background: false
+    cluttered_table: false
+    clean_background_rate: 1
+    random_head_camera_dis: 0
+    random_table_height: 0
+    random_light: false
+    crazy_random_light_rate: 0
+  camera:
+    head_camera_type: D435
+    wrist_camera_type: D435
+    collect_head_camera: true
+    collect_wrist_camera: true
+  data_type:
+    rgb: true
+    third_view: false
+    depth: false
+    pointcloud: false
+    observer: false
+    endpose: true
+    qpos: true
+    mesh_segmentation: false
+    actor_segmentation: false
+  pcd_down_sample_num: 1024
+  pcd_crop: true
+  collect_data: true
+  eval_video_log: true
+  clear_cache_freq: 10

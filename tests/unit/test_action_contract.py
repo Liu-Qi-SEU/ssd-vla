@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+import os
 from pathlib import Path
 
 import numpy as np
@@ -73,7 +74,7 @@ def test_signed_motion_bounds_map_zero_to_a_discrete_bin_center() -> None:
 def test_official_normalizer_preserves_constant_open_gripper_and_zero_motion(monkeypatch) -> None:
     tf = pytest.importorskip("tensorflow")
     root = Path(__file__).resolve().parents[2]
-    backend = root.parent / "external/Dream-VLX-Native/vla"
+    backend = Path(os.environ.get("DREAM_VLX_ROOT", root.parent / "external/Dream-VLX-Native")) / "vla"
     if not backend.is_dir():
         pytest.skip("Dream-VLX backend source is not included in this repository")
     monkeypatch.syspath_prepend(str(backend))

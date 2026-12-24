@@ -1,0 +1,7 @@
+id: task2_stable_grasp_lift5cm_tcp5cm_tilt15_hold150_v1
+min_target_lift_m: 0.05
+max_inactive_tcp_displacement_m: 0.05
+max_bottle_tilt_degrees: 15
+stable_hold_physics_steps: 150
+inactive_joint_limit_enabled: false
+historical_tilt_gate_enabled: false

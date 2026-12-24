@@ -1,0 +1,124 @@
+schema_version: 1
+task_name: task3_held_cutlery_bowl_holder
+protocol: held_cutlery_upright_same_side_native_camera_v2
+runtime:
+  assets: '${ROBOTWIN_ROOT}/assets'
+  curobo_source: '${ROBOTWIN_ROOT}/envs/curobo/src'
+scene:
+  planner_joint_margin_radians: 0.02
+  expert_motion_quality:
+    max_segment_joint_travel_radians: 3.141592653589793
+    wrist_endpoint_margin_radians: 0.341592653589793
+  bowl_scale_multiplier: 1.7
+  bowl_srgb:
+  - 79
+  - 120
+  - 150
+  holder_srgb:
+  - 181
+  - 151
+  - 120
+  bowl_xy:
+  - -0.24
+  - 0.015
+  holder_xy:
+  - 0.24
+  - 0.015
+  source_xy:
+  - 0.15
+  - -0.25
+  neutral_ee:
+  - 0.24
+  - -0.25
+  - 1.08
+  grip_local_z: -0.055
+  settle_steps: 700
+  stable_steps: 125
+  asset_root: ${SSD_VLA_ROOT}/SSD-VLA-RoboTwin/assets/custom_tasks/task3_held_cutlery_bowl_holder/assets
+  handoff_x: 0.075
+  handoff_y: -0.18
+  handoff_z: 1.08
+  target_x: 0.15
+  target_center_x: -0.032
+  target_y: 0.015
+  placement_style: outer_side_v2
+  placement_side_clearance: 0.075
+  placement_front_tolerance: 0.05
+  placement_entry_offset: 0.0
+  placement_withdraw_offset: 0.04
+  placement_release_wrist_height: 0.88
+  placement_stage_height: 0.04
+  placement_prepare_orientation_before_recording: true
+  placement_handoff_tool_x: -0.032
+  placement_handoff_tool_y: -0.2
+  placement_handoff_tool_z: 0.895
+  placement_side_rear_yaw_degrees: -30.0
+  placement_wrist_bend_limit: 1.53
+  bowl_inside_srgb:
+  - 239
+  - 231
+  - 216
+  holder_inside_srgb:
+  - 241
+  - 231
+  - 212
+  spoon_handle_srgb:
+  - 42
+  - 28
+  - 21
+  handoff_position_jitter:
+  - 0.005
+  - 0.005
+  - 0.005
+  target_position_jitter: 0.005
+  placement_preparation_margin: 0.005
+  placement_holder_tip_clearance: 0.04
+  placement_functional_end_up: true
+  placement_release_bottom_rim_clearance: 0.03
+  placement_max_grasp_translation: 0.008
+  placement_max_grasp_rotation_degrees: 8.0
+  placement_max_held_support_impulse: 0.0001
+  placement_translation_speed: 0.05
+  placement_terminal_hold_steps: 150
+  placement_preferred_upright: true
+  placement_lift_before_translation: true
+  placement_withdraw_after_release: false
+  placement_preparation_tool_height: 1.1
+simulation:
+  render_freq: 0
+  episode_num: 50
+  use_seed: false
+  save_freq: 15
+  embodiment:
+  - aloha-agilex
+  embodiment_name: aloha-agilex
+  language_num: 1
+  eval_instruction: seen
+  domain_randomization:
+    random_background: false
+    cluttered_table: false
+    clean_background_rate: 1
+    random_head_camera_dis: 0
+    random_table_height: 0
+    random_light: false
+    crazy_random_light_rate: 0
+  camera:
+    head_camera_type: D435
+    wrist_camera_type: D435
+    collect_head_camera: true
+    collect_wrist_camera: true
+  data_type:
+    rgb: true
+    third_view: false
+    depth: false
+    pointcloud: false
+    observer: false
+    endpose: true
+    qpos: true
+    mesh_segmentation: false
+    actor_segmentation: false
+  pcd_down_sample_num: 1024
+  pcd_crop: true
+  collect_data: true
+  eval_video_log: true
+  clear_cache_freq: 10

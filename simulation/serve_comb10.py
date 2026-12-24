@@ -1,0 +1,117 @@
+"""One local-only serial endpoint per Comb10 checkpoint. Native models and action decoders."""
+
+import fcntl
+import hashlib
+import json
+import os
+import sys
+import traceback
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+import argparse
+from ssd_paths import DATA, RUNS, ROBOTWIN, PROJECT_DIR
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--port', type=int, default=8988)
+args = parser.parse_args()
+port = args.port
+tag = 'ssd_vla_10000'
+cp = DATA / 'SSD-VLA-Comb/comb10/step10000'
+job = RUNS / 'comb10/policy'
+job.mkdir(parents=True, exist_ok=True)
+log = job / 'actions.jsonl'
+lock = (job / 'lock').open('a')
+fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+key, = json.loads((cp / 'dataset_statistics.json').read_text())
+allowed = set()
+for path in (DATA / 'SSD-VLA-RoboTwin/comb10').glob('*.json'):
+    for row in json.loads(path.read_text())['cases']:
+        spec = row['spec']
+        allowed.add((spec['seed'], spec['instruction']))
+if len(allowed) != 800:
+    raise ValueError('Expected all eight Comb10 conditions')
+import numpy as np
+sys.path[:0] = [str(ROBOTWIN), str(PROJECT_DIR.parent / 'src')]
+from policy.model import Model
+
+
+class Endpoint(BaseHTTPRequestHandler):
+    def reply(self, status, data):
+        buf = json.dumps(data, allow_nan=False).encode()
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(buf)))
+        self.end_headers()
+        self.wfile.write(buf)
+
+    def do_GET(self):
+        self.reply(200, dict(tag=tag,pid=os.getpid(),checkpoint=str(cp)))
+
+    def do_POST(self):
+        try:
+            size = int(self.headers["Content-Length"])
+            assert 691200 < size < 700000
+            raw = self.rfile.read(size)
+            header, rgb = raw.split(b"\n", 1)
+            v = json.loads(header)
+            assert v["tag"] == tag
+            instr = v["prompt"]
+            n = int(v["calls"])
+            assert (v['seed'], instr) in allowed and n in (1, 2, 10)
+            imgs = np.frombuffer(rgb, np.uint8).reshape(3, 240, 320, 3)
+            x = np.asarray(v["state"], np.float32)
+            assert x.shape == (16,) and np.isfinite(x).all()
+            obs = dict(
+                instruction=instr,
+                vision=dict(zip(("cam_head", "cam_left_wrist", "cam_right_wrist"), imgs)),
+                state=dict(
+                    left_ee_pose=x[:7], left_ee_joint_state=x[7:8], right_ee_pose=x[8:15], right_ee_joint_state=x[15:16]
+                ),
+            )
+            model.reset()
+            model.prepare_case({"instruction": instr})
+            model.update_obs(obs)
+            model.sampling_steps = n
+            before = log.stat().st_size if log.exists() else 0
+            y = model.get_action()
+            arr = np.stack(
+                [
+                    np.concatenate(
+                        [a[k] for k in ("left_ee_pose", "left_ee_joint_state", "right_ee_pose", "right_ee_joint_state")]
+                    )
+                    for a in y
+                ]
+            )
+            assert arr.shape == (25, 16) and np.isfinite(arr).all()
+            with log.open("rb") as f:
+                f.seek(before)
+                row = json.loads(f.read())
+            assert (
+                row["checkpoint"] == str(cp)
+                and row.get("sampling_steps", 1) == n
+                and np.shape(row["model_action_chunk"]) == (25, 14)
+            )
+            self.reply(
+                200, dict(tag=tag, request=v, sha256=hashlib.sha256(rgb).hexdigest(), output=arr.tolist(), native=row)
+            )
+        except Exception as exc:
+            traceback.print_exc()
+            self.reply(500, dict(error=repr(exc)))
+
+    def log_message(self, *args):
+        pass
+
+
+def serve(obj):
+    global model
+    model = obj
+    server = HTTPServer(("127.0.0.1", port), Endpoint)
+    print('READY', tag, port, flush=True)
+    server.serve_forever()
+
+
+serve(Model(dict(checkpoint_path=str(cp), base_model_path=os.getenv('DREAM_VL_CHECKPOINT', str(DATA / 'Dream-VL-7B')),
+                 dream_root=str(Path(os.environ['DREAM_VLX_ROOT']) / 'vla'), action_method='soft_feedback',
+                 feedback_calls=2, allow_refinement_call_override=True, device='cuda:0', action_chunk=25,
+                 action_dim=14, execution_horizon=25, num_images_in_input=3, use_proprio=True,
+                 unnorm_key=key, action_log=str(log), attention_implementation='sdpa')))

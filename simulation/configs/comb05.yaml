@@ -1,0 +1,17 @@
+schema_version: 1
+task_name: task5_stack_spatial_composition_held
+display_name: Task5-Held
+protocol: physically_grasped_stack_suffix_v1_side_grasp
+policy_start: physically_grasped_handoff
+pregrasp_prefix_included: false
+derivation: paired_suffix_of_verified_physical_expert
+train_episodes_per_combination: 50
+evaluation_reference_episodes: 25
+validation_count: 0
+handoff_tolerance: 1.0e-05
+minimum_lift: 0.08
+maximum_closed_gripper: 0.1
+video_fps: 30
+runtime:
+  assets: '${ROBOTWIN_ROOT}/assets'
+  curobo_source: '${ROBOTWIN_ROOT}/envs/curobo/src'

@@ -1,8 +1,17 @@
 # SSD-VLA
 
-SSD-VLA is the stage-two VLA control project for learning continuous robot actions through native token distributions and soft distribution feedback. It is independent of the stage-one AffordScope pipeline. The later `dream_afford_b3_1224` integration work is outside this repository.
+SSD-VLA learns continuous dual-arm robot control using distributions over a vision-language model's native tokens. This repository contains the algorithm, training configurations and the simulation task implementations for Comb01–Comb10.
 
-This is a **private release candidate**. It contains implementation and tests only. It does not contain checkpoints, datasets, generated videos, evaluation logs, internal reports, or third-party model/RoboTwin source trees.
+| Resource | Contents |
+| --- | --- |
+| [SSD-VLA-Comb](https://www.modelscope.cn/models/Shuqiliu/SSD-VLA-Comb) | One step-10000 adapter, vision weights, proprioception projector and statistics per combination |
+| [SSD-VLA-RoboTwin](https://www.modelscope.cn/datasets/Shuqiliu/SSD-VLA-RoboTwin) | 46 ID/OOD conditions, fixed scene records, asset overlay, upstream sources and checksums |
+| [SSD-VLA-Trajectories](https://www.modelscope.cn/datasets/Shuqiliu/SSD-VLA-Trajectories) | Expert HDF5 archives and ready-to-use RLDS shards. 1,230 training entries; Comb09 repeats 60 underlying demonstrations with weighting. |
+| [Dream-VL-7B](https://www.modelscope.cn/models/Dream-org/Dream-VL-7B) | Original base model, pinned to d7f77982f5511ff8abffd90e436b2813a4feb414 |
+
+The model and trajectory repositories are populated incrementally. A complete repository includes SHA256SUMS. The [download helper](scripts/download.py) checks every selected file against the [local manifests](configs/distribution), so a missing or mismatched file is an error. Re-run after an interrupted upload or download. The model packages are inference checkpoints, not optimizer snapshots.
+
+See [the simulation guide](simulation/README.md) for task definitions, the final Comb10 prompts and paired evaluation, and the current integration limits.
 
 ## Method
 
@@ -35,25 +44,50 @@ For training, install the optional dependencies:
 python -m pip install -e '.[train]'
 ```
 
-The official Dream-VLX training backend, the pinned soft-masking trainer interface, and Dream-VL weights are external dependencies and are not vendored. Set these variables before using the example configuration:
+## Get the data and models
 
-```bash
-export DREAM_VLX_ROOT=/path/to/Dream-VLX
-export DREAM_VL_CHECKPOINT=/path/to/Dream-VL-7B
-export SSD_VLA_SOFTMASK_ROOT=/path/to/soft-masked-diffusion-language-models
-export SSD_VLA_DATA_ROOT=/path/to/your/rlds_dataset
-export SSD_VLA_DATASET_NAME=your_registered_rlds_dataset
-export SSD_VLA_OUTPUT_ROOT=/path/to/your/output_directory
-```
+Install the download client in a Python environment. From the repository root, for example:
 
-Review and adapt [`examples/ssd_vla_training.yaml`](examples/ssd_vla_training.yaml) to your dataset, machine, and approved training budget. The template values are examples, not a report of an included run.
+~~~bash
+python -m pip install modelscope==1.37.1
+python scripts/download.py --simulation --task comb10
+python simulation/comb10.py --condition negation --target stack --pair 0 --inspect
+~~~
 
-```bash
-torchrun --standalone --nnodes=1 --nproc_per_node=1 \
-  scripts/train_ssd_vla.py --config examples/ssd_vla_training.yaml
-```
+The scene overlay complements the upstream RoboTwin installation. See sources.json in the downloaded folder for the base assets and the separately required Comb03 knife. The scripts use data/ by default. Use --root and set SSD_VLA_ROOT to the same absolute directory to relocate it.
 
-The dataset must already be registered with the Dream-VLX RLDS loader and provide train-only action statistics and a split manifest at the paths configured in `configs/methods/ssd_vla.yaml`.
+Use clean external checkouts for the following commands. The patch adds the SSD-VLA training, recorded-EEF data and checkpoint interfaces to the pinned Dream-VLX source. Apply it once. Install the dependencies of both upstream projects in the policy environment.
+
+~~~bash
+git clone https://github.com/DreamLM/Dream-VLX.git ../Dream-VLX-SSD
+export DREAM_VLX_ROOT="$(realpath ../Dream-VLX-SSD)"
+git -C "$DREAM_VLX_ROOT" checkout a72fa4106eae97a923b531342fb692742809782f
+git -C "$DREAM_VLX_ROOT" apply --check "$PWD/integrations/dream-vlx.patch"
+git -C "$DREAM_VLX_ROOT" apply "$PWD/integrations/dream-vlx.patch"
+git clone https://github.com/IBM/soft-masked-diffusion-language-models.git ../ssd-softmask
+export SSD_VLA_SOFTMASK_ROOT="$(realpath ../ssd-softmask)"
+git -C "$SSD_VLA_SOFTMASK_ROOT" checkout 8c3ec65872f6943ad366ffac877a0d6d8cffe29e
+export USE_TF=0 MKL_THREADING_LAYER=GNU
+export SSD_VLA_ROOT="$PWD/data"
+export DREAM_VL_CHECKPOINT="$SSD_VLA_ROOT/Dream-VL-7B"
+python scripts/download.py --models --task comb10
+python scripts/download.py --training --task comb10
+~~~
+
+--models downloads the pinned base and selected policies and copies only verified tokenizer/processor dependencies into the checkpoints. To reuse an existing base, pass --base and set DREAM_VL_CHECKPOINT accordingly. --training fetches RLDS, --raw also includes HDF5 archives, --all fetches all components. Omit --task to select all ten. --offline checks locally available files. Only load model code from sources you trust.
+
+## Train SSD-VLA
+
+The [ten run configurations](configs/training) use 10,000 optimizer steps and global batch 32. Each has a matching method YAML. The launch below uses two processes for Comb10. Use runtime.world_size from each YAML; preserve global batch when changing the number of processes. The command with --dry-run validates data and arguments without starting training.
+
+~~~bash
+export SSD_VLA_DATA_ROOT="$SSD_VLA_ROOT/SSD-VLA-Trajectories/comb10/rlds"
+export SSD_VLA_OUTPUT_ROOT="$PWD/outputs"
+python scripts/train_ssd_vla.py --config configs/training/comb10.yaml --dry-run
+torchrun --standalone --nnodes=1 --nproc_per_node=2 scripts/train_ssd_vla.py --config configs/training/comb10.yaml
+~~~
+
+For another dataset, start from [the example](examples/ssd_vla_training.yaml). Provide SSD_VLA_DATASET_NAME, registered RLDS features, a train-only statistics file and a split manifest. The main recipes use 25-step chunks, three views and a 14-dimensional adjacent end-effector action with absolute grippers.
 
 ## Tests
 
@@ -69,4 +103,4 @@ See [`docs/dependencies.md`](docs/dependencies.md) for upstream repositories and
 
 ## License
 
-No license has been selected for this private repository. Do not redistribute its contents unless the project owners approve a license.
+No project-wide redistribution license has been granted. Upstream components retain their own terms; see [dependencies](docs/dependencies.md) and the notices in the simulation overlay.

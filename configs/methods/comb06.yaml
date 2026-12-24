@@ -1,0 +1,35 @@
+name: ssd_vla_comb06
+objective: native_soft_feedback
+action_space: eef_adjacent_xyz_rotvec_absolute_gripper_14d
+horizon: 25
+feedback: self_refinement
+locality_weight: 0.1
+epsilon: 1.0e-06
+translation_still_threshold_m: 2.3230971869161233e-07
+rotation_still_threshold_rad: 3.6576546257092485e-07
+statistics_path: ${SSD_VLA_DATA_ROOT}/train_statistics.json
+manifest_path: ${SSD_VLA_DATA_ROOT}/split_manifest.json
+protocol: self_refinement_v7_2f_fullmask
+full_mask_ratio: 1.0
+noise_condition:
+  time_embedding: adjacent_native_digits
+  time_convention: 1_mask_0_clean
+  tau_schedule: noise_t_times_heat_time
+  direction_graph: exp_minus_squared_chord_over_2
+  magnitude_graph: unit_adjacent_anchor_chain
+  still_graph: isolated
+  gripper_graph: identity
+validation:
+  anchors_per_episode: 3
+  calls: 2
+  seed: 912
+refinement:
+  path: physical_graph_mask_to_distribution
+  calls: 2
+  state_sampling: full_mask_initialization
+  t_distribution: uniform_0_1
+  stop_gradient: true
+  temperature: 1.0
+  training_model_calls: 2
+  kernel: physical_heat
+  heat_time: 1.0

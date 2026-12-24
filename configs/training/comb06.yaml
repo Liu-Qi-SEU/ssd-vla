@@ -1,0 +1,38 @@
+name: ssd_vla_comb06
+backbone_config: configs/backbones/ssd_vl.yaml
+method_config: configs/methods/comb06.yaml
+rlds:
+  dataset_name: native_robotwin_task6_destination_composition_v2_all150_aloha
+  root: ${SSD_VLA_DATA_ROOT}
+training:
+  action_contract: robotwin_aloha_recorded_eef_adjacent_xyz_rotvec_absolute_gripper
+  batch_size: 4
+  grad_accumulation_steps: 2
+  gradient_checkpointing: true
+  image_aug: true
+  learning_rate: 0.0001
+  vision_learning_rate: 1.0e-05
+  lora_rank: 32
+  lr_warmup_steps: 0
+  max_steps: 10000
+  merge_lora_during_training: false
+  num_images_in_input: 3
+  num_steps_before_decay: 100000
+  run_id_override: ssd_vla_comb06
+  run_root: ${SSD_VLA_OUTPUT_ROOT}/comb06/seed42
+  save_freq: 1000
+  save_latest_checkpoint_only: false
+  save_total_limit: 1
+  seed: 42
+  shuffle_buffer_size: 1024
+  train_new_action_tokens: false
+  use_proprio: true
+  vision_finetune_mode: full
+  attention_implementation: sdpa
+  log_freq: 10
+  rlds_cpu_threads: 2
+runtime:
+  world_size: 4
+  global_batch_size: 32
+  from_scratch: true
+  dataset_protocol: task6_three_combinations_all150_no_holdout_v1
