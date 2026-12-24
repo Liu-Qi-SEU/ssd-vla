@@ -1,4 +1,4 @@
-"""Evaluate a policy on one fixed Knife-to-Holder initial state."""
+"""Evaluate one held-cutlery ID case from its fixed initial state."""
 import ssd_paths as paths
 import argparse
 import copy
@@ -140,7 +140,7 @@ def main():
         task.eval_success = False
         task.take_action_cnt = 0
         task.eval_video_path = None
-        # Same native controller as comb389_episode after physical handoff.
+        # Use the native controller after physical handoff.
         name = job['arm'] + '_plan_path'
         wrapped = getattr(task.robot, name)
         cells = dict(zip(wrapped.__code__.co_freevars, (v.cell_contents for v in wrapped.__closure__ or ())))

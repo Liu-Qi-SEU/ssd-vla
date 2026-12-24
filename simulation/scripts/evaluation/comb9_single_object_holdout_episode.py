@@ -7,9 +7,10 @@ import sys
 import numpy as np
 import yaml
 
-PROJECT = Path(__file__).resolve().parents[2]
-sys.path[:0] = [str(PROJECT), str(PROJECT / 'RoboTwin'), str(PROJECT / 'RoboTwin/scripts')]
-from scripts.evaluation import comb389_episode as common
+import ssd_paths as paths
+PROJECT = paths.PROJECT_DIR
+sys.path[:0] = [str(PROJECT), str(paths.ROBOTWIN), str(paths.ROBOTWIN / 'scripts')]
+from scripts.evaluation import comb9_id_rollout as common
 
 PROTOCOL = 'comb9_single_object_seed_holdout_paired_mug_bottle_v1'
 CRITERION = 'comb9_single_object_real_target_grasp_lift4cm_v1'
@@ -110,9 +111,8 @@ def prepare_holdout(config, index, directory):
 
 
 if __name__ == '__main__':
-    common.prepare_nine = prepare_holdout
     try:
-        common.main()
+        common.main(prepare_holdout)
     except BaseException:
         import traceback
         traceback.print_exc()

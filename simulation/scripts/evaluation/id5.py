@@ -68,10 +68,10 @@ def main():
     seed=reference['seed'];layout=reference['layout_index'];target=condition['target'];destination=condition['destination']
     args=simulation_args(config,out)
     args.update(eval_mode=True,eval_video_log=True,collect_data=False,eval_video_save_dir=str(out/'video'),
-                policy_name='DreamRoboTwin',ckpt_setting='checkpoint-3000',need_plan=True,save_data=False,layout_index=layout)
+                policy_name='SSD-VLA',ckpt_setting=Path(c['checkpoint']).name if c.get('checkpoint') else 'step'+str(c.get('checkpoint_step',10000)),need_plan=True,save_data=False,layout_index=layout)
     task=task5_stack_spatial_composition();started=time.monotonic()
     task.setup_demo(now_ep_num=a.index,seed=seed,target_category=target,destination=destination,**copy.deepcopy(args))
-    # Full starts before grasp: never call prepare_handoff() or replay expert actions.
+    # Validate the table before the scripted handoff; only the held suffix is scored.
     assert not task.grasp_lift_success and task.handoff_scene is None and task.tracking
     table_initial = task.scene_record()
     if c.get('held'):

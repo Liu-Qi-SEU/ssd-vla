@@ -4,7 +4,7 @@ SSD-VLA is the user-facing name for the stage-two VLA method. The implementation
 
 ## Action representation
 
-For each observation and instruction, the policy predicts a horizon of 25 dual-arm actions. Each action has 14 continuous dimensions: 3D translation, 3D rotation-vector increment, and an absolute gripper command for each arm. The action tape has 250 physical fields. Direction, magnitude, and gripper fields use separate valid candidate sets; padded token IDs are excluded from probability normalization.
+For each observation and instruction, the policy predicts a horizon of 25 dual-arm actions. Each action has 14 continuous dimensions: 3D translation, 3D rotation-vector increment, and an absolute gripper command for each arm. Each arm has five fields per time step: translation direction and magnitude, rotation direction and magnitude, and gripper opening. The action tape has 25 × 2 × 5 = 250 physical fields. Direction, magnitude, and gripper fields use separate valid candidate sets; padded token IDs are excluded from probability normalization.
 
 The model produces a probability distribution for each physical field rather than committing to an intermediate hard token. Expected action values are decoded from these distributions. The objective combines categorical field supervision with continuous action error and a locality penalty for magnitude distributions.
 
@@ -23,7 +23,7 @@ At inference, the action tape starts fully masked and the runtime applies the co
 
 ## Included experimental variants
 
-The repository includes additional recipes as implementation references:
+The ten released policies all use the main recipe above. The following recipes are included only as implementation references:
 
 - `ssd_vla_iterative.yaml`: 10-call self-refinement with graph corruption.
 - `ssd_vla_denoising.yaml`: one supervised denoising call during training, with the matching iterative inference path.

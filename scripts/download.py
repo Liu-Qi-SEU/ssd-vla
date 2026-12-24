@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import tarfile
+import tempfile
 from pathlib import Path
 
 LOCKS = Path(__file__).resolve().parents[1] / 'configs/distribution'
@@ -29,7 +30,8 @@ def checked(path, expected):
 def fetch(root, repo, tasks, args):
     name = repo.split('/')[-1]
     dataset = name in ('SSD-VLA-RoboTwin', 'SSD-VLA-Trajectories')
-    for line in (LOCKS / (name + '.sha256')).read_text().splitlines():
+    suffix = '.5000' if name == 'SSD-VLA-Comb' and args.step == 5000 else ''
+    for line in (LOCKS / (name + suffix + '.sha256')).read_text().splitlines():
         expected, key = line.split('  ', 1)
         top = key.split('/')[0]
         if top in TASKS and top not in tasks:
@@ -37,11 +39,30 @@ def fetch(root, repo, tasks, args):
         if name == 'SSD-VLA-Trajectories' and key.endswith('raw.tar') and not args.raw:
             continue
         path = root / key
-        if not path.is_file() and not args.offline:
+        refresh = (args.refresh_scenes and name == 'SSD-VLA-RoboTwin' and
+                   path.is_file() and sha256(path) != expected)
+        if (refresh or not path.is_file()) and not args.offline:
             from modelscope.hub.file_download import dataset_file_download, model_file_download
             download = dataset_file_download if dataset else model_file_download
-            download(repo, key, revision=BASE_REV if name == 'Dream-VL-7B' else 'master', local_dir=str(root))
+            revision = BASE_REV if name == 'Dream-VL-7B' else 'master'
+            if refresh:
+                # Verify before replacing a stale scene, including SDK-cached files.
+                with tempfile.TemporaryDirectory(dir=root) as tmp:
+                    download(repo, key, revision=revision, local_dir=tmp)
+                    checked(Path(tmp) / key, expected)
+                    os.replace(Path(tmp) / key, path)
+            else:
+                download(repo, key, revision=revision, local_dir=str(root))
         checked(path, expected)
+    if name == 'SSD-VLA-Comb':
+        index = 'supplement_index.json' if suffix else 'model_index.json'
+        manifest = json.loads((root / index).read_text())
+        if manifest['revision'] != BASE_REV:
+            raise ValueError('Wrong backbone revision')
+        for task in tasks:
+            row, = [r for r in manifest['models'] if r['task'] == task]
+            if row['step'] != args.step or row['checkpoint'] != f'{task}/step{args.step}':
+                raise ValueError(f'Wrong checkpoint for {task}')
     print(f'Checks passed: {root}')
 
 
@@ -78,6 +99,10 @@ def unpack(root):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--task', choices=TASKS + ['all'], default='all')
+    parser.add_argument('--step', type=int, choices=(5000, 10000), default=10000,
+                        help='Checkpoint step. Step 5000 is available for comb08 and comb10 only.')
+    parser.add_argument('--refresh-scenes', action='store_true',
+                        help='Replace mismatched indexed scene files after checking the new hashes')
     parser.add_argument('--root', type=Path, default=Path('data'))
     parser.add_argument('--base', type=Path, help='Existing base model or download destination')
     parser.add_argument('--backend', type=Path, default=os.getenv('DREAM_VLX_ROOT'))
@@ -86,6 +111,10 @@ def main():
         parser.add_argument('--' + flag, action='store_true')
     args = parser.parse_args()
     tasks = TASKS if args.task == 'all' else [args.task]
+    if args.refresh_scenes and (args.offline or not (args.simulation or args.all)):
+        parser.error('--refresh-scenes requires an online --simulation or --all download')
+    if args.step == 5000 and (not (args.models or args.all) or args.task not in ('comb08', 'comb10')):
+        parser.error('--step 5000 requires --models or --all and --task comb08 or comb10')
     if not any((args.models, args.simulation, args.training, args.raw, args.all)):
         parser.error('Select --models, --simulation, --training, --raw or --all')
     if args.all or args.models:
@@ -96,7 +125,7 @@ def main():
         root = args.root / 'SSD-VLA-Comb'
         fetch(root, 'Shuqiliu/SSD-VLA-Comb', tasks, args)
         for task in tasks:
-            materialize(root / task / 'step10000', base, args.backend)
+            materialize(root / task / f'step{args.step}', base, args.backend)
     if args.simulation or args.all:
         root = args.root / 'SSD-VLA-RoboTwin'
         fetch(root, 'Shuqiliu/SSD-VLA-RoboTwin', tasks, args)

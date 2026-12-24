@@ -8,23 +8,60 @@ from pathlib import Path
 
 from ssd_paths import PROJECT_DIR, RUNS, SCENES
 
+PROMPTS = {
+    'id': {'stack': 'Stack cup.', 'open': 'Open cabinet.'},
+    'paraphrase': {'stack': 'Put one cup inside the other.', 'open': 'Slide the cabinet door aside.'},
+}
+
+
+def allowed_requests():
+    # Old local caches can contain additional prompt families. Only the release
+    # index and the four audited pairings define the inference surface.
+    index = json.loads((SCENES / 'tasks.json').read_text())
+    entries = [r for r in index['conditions'] if r['comb'] == 10]
+    expected = {(kind, goal) for kind, goals in PROMPTS.items() for goal in goals}
+    if len(entries) != len(expected) or {(r['condition'], r['target']) for r in entries} != expected:
+        raise ValueError('Expected paired ID and paraphrase conditions. Refresh the scene dataset.')
+    allowed = set()
+    for item in entries:
+        kind, target = item['condition'], item['target']
+        split = 'id' if kind == 'id' else 'ood'
+        if item['file'] != f'comb10/{split}_c10_{kind}_{target}.json' or item['case_count'] != 100:
+            raise ValueError('Invalid Comb10 index entry')
+        doc = json.loads((SCENES / item['file']).read_text())
+        if len(doc['cases']) != 100 or any(doc[k] != v for k, v in item.items()):
+            raise ValueError('Comb10 case file differs from the release index')
+        for pair, row in enumerate(doc['cases']):
+            validate(row, kind, target, pair)
+            allowed.add((row['spec']['seed'], row['spec']['instruction']))
+    return allowed
+
+
+def validate(row, condition, target, pair):
+    spec = row['spec']
+    if (spec['target'], spec['pair'], spec['seed'], spec['instruction']) != (
+        target, pair, 1040000 + pair, PROMPTS[condition][target]
+    ):
+        raise ValueError(f'Invalid Comb10 scene: {condition} {target} pair {pair}')
+
 
 def episode(condition, target, pair):
+    if target not in PROMPTS.get(condition, {}) or pair not in range(100):
+        raise ValueError('Unknown Comb10 condition, target or pair')
     split = 'id' if condition == 'id' else 'ood'
     path = SCENES / 'comb10' / f'{split}_c10_{condition}_{target}.json'
     row = json.loads(path.read_text())['cases'][pair]
-    spec = row['spec']
-    if (spec['target'], spec['pair'], spec['seed']) != (target, pair, 1040000 + pair):
-        raise ValueError(f'Invalid Comb10 scene: {path} pair {pair}')
-    return dict(row, condition=condition, id_prompt={'stack': 'Stack cup.', 'open': 'Open cabinet.'}[target])
+    validate(row, condition, target, pair)
+    return dict(row, condition=condition, id_prompt=PROMPTS['id'][target])
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--condition', choices=['id', 'purpose', 'paraphrase', 'negation'], required=True)
+    parser.add_argument('--condition', choices=tuple(PROMPTS), required=True)
     parser.add_argument('--target', choices=['stack', 'open'], required=True)
     parser.add_argument('--pair', type=int, choices=range(100), metavar='0..99', required=True)
     parser.add_argument('--calls', type=int, choices=[1, 2, 10], default=2)
+    parser.add_argument('--step', type=int, choices=[5000, 10000], default=10000)
     parser.add_argument('--port', type=int, default=8988)
     parser.add_argument('--inspect', action='store_true', help='Print the scene without starting a simulator')
     args = parser.parse_args()
@@ -32,10 +69,10 @@ def main():
     if args.inspect:
         print(json.dumps(row['spec'], indent=2))
         return
-    out = RUNS / 'comb10' / args.condition / args.target / f'calls{args.calls}' / f'pair{args.pair:03d}'
+    out = RUNS / 'comb10' / f'step{args.step}' / args.condition / args.target / f'calls{args.calls}' / f'pair{args.pair:03d}'
     if (out / 'receipt.json').exists():
         parser.error(f'Receipt already exists at {out}; select another SSD_VLA_RUNS directory')
-    env = dict(os.environ, PORT=str(args.port), TAG='ssd_vla_10000', CONDITION=args.condition,
+    env = dict(os.environ, PORT=str(args.port), TAG=f'ssd_vla_{args.step}', CONDITION=args.condition,
                CALLS=str(args.calls), PYTHONPATH=os.pathsep.join([str(PROJECT_DIR), os.getenv('PYTHONPATH', '')]))
     subprocess.run([sys.executable, str(PROJECT_DIR / 'scripts/preview_stack_cup_open_cabinet_layout.py'),
                     '--held', '--episode-config', str(PROJECT_DIR / 'configs/comb10.yaml'),

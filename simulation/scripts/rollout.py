@@ -1,4 +1,4 @@
-"""Paired ID evaluation on native Comb10 scenes. No expert input in policy runs."""
+"""Paired ID and OOD evaluation on native Comb10 scenes. No expert input in policy runs."""
 from pathlib import Path
 import os, subprocess, http.client, json, hashlib, time
 from collections import deque
@@ -24,7 +24,7 @@ def run(task,cameras,update_wrist,out,spec,cfg):
   if not ref.exists():write(ref,initial)
   reference=json.loads(ref.read_text())
  condition=os.environ['CONDITION']
- frozen=dict(protocol='comb10_held_language_ood_v1' if condition != 'id' else 'comb10_held_id_v1',scoring='comb10_id_native_v1')
+ frozen=dict(protocol='comb10_held_language_ood_v1' if condition != 'id' else 'comb10_held_id_v1',scoring='comb10_id_native_v1_provisional')
  case=episode(condition,target,pair)
  assert compare(initial['state'],case['state'])<1e-5, 'Initial physics mismatch'
  assert dict(case['spec'],instruction=case['id_prompt'])==spec and initial['specification']==spec

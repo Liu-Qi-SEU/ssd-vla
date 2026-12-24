@@ -13,4 +13,6 @@ Do not commit pretrained model files, RLDS shards, training/evaluation outputs, 
 
 The Dream-VLX backbone template records the upstream revision used during integration. For a scientific reproduction, also record the exact installed backend commit, model checkpoint revision/hash, dependency lock, dataset manifest/hash, and simulator commit in the experiment's own run record.
 
+The Comb01 sampling check used Python 3.12, tensorflow-cpu 2.21.0, tensorflow-datasets 4.9.3 and protobuf 6.33.5. TFDS 4.9.3 uses a descriptor field removed in protobuf 7. Install the training extra in the same environment as the patched backend. The loader checks that all 12 components use shared action and proprioception scales and that the effective window probabilities match the manifest.
+
 The default test suite can run without the upstream trainer checkout. Backend integration checks skip when the compatible Dream-VLX and soft-masking dependencies are unavailable; those skipped tests should be run in the pinned training environment before a reproduction is considered validated.

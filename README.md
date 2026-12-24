@@ -4,14 +4,14 @@ SSD-VLA learns continuous dual-arm robot control using distributions over a visi
 
 | Resource | Contents |
 | --- | --- |
-| [SSD-VLA-Comb](https://www.modelscope.cn/models/Shuqiliu/SSD-VLA-Comb) | One step-10000 adapter, vision weights, proprioception projector and statistics per combination |
-| [SSD-VLA-RoboTwin](https://www.modelscope.cn/datasets/Shuqiliu/SSD-VLA-RoboTwin) | 46 ID/OOD conditions, fixed scene records, asset overlay, upstream sources and checksums |
+| [SSD-VLA-Comb](https://www.modelscope.cn/models/Shuqiliu/SSD-VLA-Comb) | One step-10000 adapter, vision weights, proprioception projector and statistics per combination; additional step-5000 policies for Comb08 and Comb10 |
+| [SSD-VLA-RoboTwin](https://www.modelscope.cn/datasets/Shuqiliu/SSD-VLA-RoboTwin) | 22 ID and 20 OOD conditions, 3,675 scene records, asset overlay, upstream sources and checksums |
 | [SSD-VLA-Trajectories](https://www.modelscope.cn/datasets/Shuqiliu/SSD-VLA-Trajectories) | Expert HDF5 archives and ready-to-use RLDS shards. 1,230 training entries; Comb09 repeats 60 underlying demonstrations with weighting. |
 | [Dream-VL-7B](https://www.modelscope.cn/models/Dream-org/Dream-VL-7B) | Original base model, pinned to d7f77982f5511ff8abffd90e436b2813a4feb414 |
 
-The model and trajectory repositories are populated incrementally. A complete repository includes SHA256SUMS. The [download helper](scripts/download.py) checks every selected file against the [local manifests](configs/distribution), so a missing or mismatched file is an error. Re-run after an interrupted upload or download. The model packages are inference checkpoints, not optimizer snapshots.
+The model and trajectory repositories are populated incrementally. The main packages each have a SHA256SUMS file; the supplemental policies have a separate supplement_index.json and SHA256SUMS.5000. The [download helper](scripts/download.py) checks every selected file against the [local manifests](configs/distribution), so a missing or mismatched file is an error. Re-run after an interrupted upload or download. The model packages are inference checkpoints, not optimizer snapshots.
 
-See [the simulation guide](simulation/README.md) for task definitions, the final Comb10 prompts and paired evaluation, and the current integration limits.
+See [the evaluation scope](docs/evaluation_scope.md) for the 17 OOD reporting groups and metric definitions, and [the simulation guide](simulation/README.md) for task definitions, the final Comb10 prompts and paired evaluation, and the current integration limits.
 
 ## Method
 
@@ -51,7 +51,7 @@ Install the download client in a Python environment. From the repository root, f
 ~~~bash
 python -m pip install modelscope==1.37.1
 python scripts/download.py --simulation --task comb10
-python simulation/comb10.py --condition negation --target stack --pair 0 --inspect
+python simulation/comb10.py --condition paraphrase --target stack --pair 0 --inspect
 ~~~
 
 The scene overlay complements the upstream RoboTwin installation. See sources.json in the downloaded folder for the base assets and the separately required Comb03 knife. The scripts use data/ by default. Use --root and set SSD_VLA_ROOT to the same absolute directory to relocate it.
@@ -75,6 +75,13 @@ python scripts/download.py --training --task comb10
 ~~~
 
 --models downloads the pinned base and selected policies and copies only verified tokenizer/processor dependencies into the checkpoints. To reuse an existing base, pass --base and set DREAM_VL_CHECKPOINT accordingly. --training fetches RLDS, --raw also includes HDF5 archives, --all fetches all components. Omit --task to select all ten. --offline checks locally available files. Only load model code from sources you trust.
+
+Use the following commands to refresh an older scene dataset or get an earlier checkpoint. Refresh replaces mismatched indexed files after verifying their replacements. Unindexed files are ignored. Step 5000 is available only for comb08 and comb10; the default is 10000.
+
+~~~bash
+python scripts/download.py --simulation --refresh-scenes
+python scripts/download.py --models --task comb10 --step 5000
+~~~
 
 ## Train SSD-VLA
 

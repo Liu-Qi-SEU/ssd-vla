@@ -1,4 +1,4 @@
-"""One frozen Comb8 ID scene, native action loop and original Task8 success predicate."""
+"""One frozen Comb8 ID or disposal OOD scene, native action loop and original Task8 success predicate."""
 import argparse
 import copy
 import hashlib
@@ -12,9 +12,10 @@ import time
 import numpy as np
 import yaml
 
-PROJECT = Path(__file__).resolve().parents[2]
+import ssd_paths as paths
+PROJECT = paths.PROJECT_DIR
 sys.path.insert(0, str(PROJECT))
-sys.path.insert(0, str(PROJECT / 'RoboTwin/scripts'))
+sys.path.insert(0, str(paths.ROBOTWIN / 'scripts'))
 from custom_tasks.ood_benchmarks.task8_lid_open_protocol import (
     LEGACY_PROTOCOL_ID, PROTOCOL_ID, install_protocol, validate_protocol,
 )
@@ -26,6 +27,22 @@ def save(path, row):
     tmp = path.with_name(path.name + '.' + str(os.getpid()) + '.tmp')
     tmp.write_text(json.dumps(row, ensure_ascii=False, indent=2, default=str) + '\n')
     tmp.replace(path)
+
+
+def checked_scene(config, index, specification):
+    # Match the frozen layout independently of which wording the policy sees.
+    spec = dict((config.get('scenes') or config['cases'])[index])
+    spec.pop('initial_scene', None)
+    expected = specification(index * 2 + int(config['target'] == 'drawer'))
+    expected.update(split='evaluation', index=index, seed=990000 + index)
+    if config.get('prompt_protocol') or config.get('split') == 'OOD':
+        if (config.get('prompt_protocol') != 'comb8_disposal_vs_storage_prompt_v1'
+                or config['target'] != 'bin'):
+            raise ValueError('Unknown Comb08 OOD condition')
+        expected.update(split='ood_evaluation', instruction='Open the one meant for disposal rather than storage.')
+    if spec != expected or spec['target'] != config['target']:
+        raise ValueError('Comb08 scene or instruction does not match the requested condition')
+    return spec
 
 
 def main():
@@ -44,11 +61,7 @@ def main():
     index = args.index
     from custom_tasks.task8_open_bin_drawer.protocol import specification
     from custom_tasks.task8_open_bin_drawer.run import scene_error
-    spec = c['scenes'][index]
-    expected = specification(index*2+int(c['target']=='drawer'))
-    expected.update(split='evaluation',index=index,seed=990000+index)
-    assert spec == expected and spec['target']==c['target']
-    assert (criterion==PROTOCOL_ID)==(spec['target']=='bin')
+    spec = checked_scene(c, index, specification)
     scene_cfg = yaml.safe_load(Path(c['scene_config']).read_text())
     assert scene_cfg['scene']['asset_root'] == c['asset_root']
     assert scene_cfg['protocol'] == c['task_protocol']
@@ -197,6 +210,9 @@ def main():
         if criterion == PROTOCOL_ID:
             row['geometry_trace'] = str(geometry_trace)
             row['success_protocol'] = c['success_protocol']
+        if c.get('prompt_protocol'):
+            row.update(prompt_protocol=c['prompt_protocol'], checkpoint_step=c['step'],
+                       sampling_steps=c['calls'], training_data_version=c['training_data_version'])
         save(receipt, row)
         print('TASK8_EPISODE_COMPLETED', json.dumps(row), flush=True)
     finally:

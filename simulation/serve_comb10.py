@@ -10,27 +10,23 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import argparse
+from comb10 import allowed_requests
 from ssd_paths import DATA, RUNS, ROBOTWIN, PROJECT_DIR
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--port', type=int, default=8988)
+parser.add_argument('--step', type=int, choices=[5000, 10000], default=10000)
 args = parser.parse_args()
 port = args.port
-tag = 'ssd_vla_10000'
-cp = DATA / 'SSD-VLA-Comb/comb10/step10000'
-job = RUNS / 'comb10/policy'
+tag = f'ssd_vla_{args.step}'
+cp = DATA / f'SSD-VLA-Comb/comb10/step{args.step}'
+job = RUNS / f'comb10/step{args.step}/policy'
 job.mkdir(parents=True, exist_ok=True)
 log = job / 'actions.jsonl'
 lock = (job / 'lock').open('a')
 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 key, = json.loads((cp / 'dataset_statistics.json').read_text())
-allowed = set()
-for path in (DATA / 'SSD-VLA-RoboTwin/comb10').glob('*.json'):
-    for row in json.loads(path.read_text())['cases']:
-        spec = row['spec']
-        allowed.add((spec['seed'], spec['instruction']))
-if len(allowed) != 800:
-    raise ValueError('Expected all eight Comb10 conditions')
+allowed = allowed_requests()
 import numpy as np
 sys.path[:0] = [str(ROBOTWIN), str(PROJECT_DIR.parent / 'src')]
 from policy.model import Model
@@ -54,10 +50,12 @@ class Endpoint(BaseHTTPRequestHandler):
             raw = self.rfile.read(size)
             header, rgb = raw.split(b"\n", 1)
             v = json.loads(header)
-            assert v["tag"] == tag
+            if v['tag'] != tag:
+                raise ValueError('Client and policy checkpoint steps differ')
             instr = v["prompt"]
             n = int(v["calls"])
-            assert (v['seed'], instr) in allowed and n in (1, 2, 10)
+            if (v['seed'], instr) not in allowed or n not in (1, 2, 10):
+                raise ValueError('Request outside the released Comb10 conditions')
             imgs = np.frombuffer(rgb, np.uint8).reshape(3, 240, 320, 3)
             x = np.asarray(v["state"], np.float32)
             assert x.shape == (16,) and np.isfinite(x).all()

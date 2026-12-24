@@ -154,6 +154,60 @@ def action_contract_spec(contract_id: str) -> tuple[dict, str, object, list[bool
     )
 
 
+def comb01_components(root: Path, dataset_name: str, names: list[str] | None) -> list[dict]:
+    """Read the same valid-window prior as the original held-object run."""
+    manifest = json.loads((root / 'split_manifest.json').read_text())
+    if manifest.get('training_protocol') != 'task1_held_centered_v2_equal_pairs_equal_layouts_target90_10_all120_no_holdout_v1':
+        return []
+    components = manifest['components']
+    if (manifest['dataset_name'] != dataset_name or manifest['balance_weights'] is not False
+            or len(components) != 12 or [c['name'] for c in components] != names):
+        raise ValueError('Comb01 requires the twelve ordered mixture components in the manifest')
+    shared = json.loads((root / 'train_statistics.json').read_text())
+    for component in components:
+        stats = json.loads((root / component['name'] / '0.1.0/train_statistics.json').read_text())
+        if any(stats[key] != shared[key] for key in ('action', 'proprio')):
+            raise ValueError('Comb01 components must use the same action and proprioception scales')
+    return components
+
+
+def register_comb01(root: Path, dataset_name: str, components: list[dict]) -> None:
+    import copy
+    import numpy as np
+    from prismatic.vla.datasets import datasets
+    from prismatic.vla.datasets.rlds.oxe.configs import OXE_DATASET_CONFIGS
+    from prismatic.vla.datasets.rlds.oxe.mixtures import OXE_NAMED_MIXTURES
+
+    weights = {c['name']: c['weight'] for c in components}
+    expected = {c['name']: c['probability'] for c in components}
+    for name in weights:
+        OXE_DATASET_CONFIGS[name]['dataset_statistics'] = str(root / name / '0.1.0/train_statistics.json')
+    OXE_DATASET_CONFIGS[dataset_name] = copy.deepcopy(OXE_DATASET_CONFIGS[components[0]['name']])
+    OXE_DATASET_CONFIGS[dataset_name]['dataset_statistics'] = str(root / 'train_statistics.json')
+    OXE_NAMED_MIXTURES[dataset_name] = list(weights.items())
+    original = datasets.make_interleaved_dataset
+
+    def interleave(**kwargs):
+        names = [d['name'] for d in kwargs['dataset_kwargs_list']]
+        if not set(names).intersection(weights):
+            return original(**kwargs)
+        if len(names) != len(weights) or set(names) != set(weights):
+            raise ValueError('Incomplete Comb01 mixture')
+        # The backend otherwise multiplies probabilities by the component frame counts.
+        kwargs['balance_weights'] = False
+        stream, length, stats = original(**kwargs)
+        np.testing.assert_allclose(stream.sample_weights, [expected[n] for n in names], rtol=1e-12, atol=1e-12)
+        shared = json.loads((root / 'train_statistics.json').read_text())
+        for name in names:
+            for field in ('action', 'proprio'):
+                for key, value in shared[field].items():
+                    np.testing.assert_array_equal(stats[name][field][key], value)
+        stats[dataset_name] = shared
+        return stream, length, stats
+
+    datasets.make_interleaved_dataset = interleave
+
+
 def register_dataset(
     dream_root: Path,
     dataset_name: str,
@@ -663,6 +717,7 @@ def main(expected_objective: str | None = None) -> None:
     ):
         raise ValueError("rlds.dataset_names must be a non-empty list of strings")
     verified_sources = validate_rlds_sources(rlds_root, dataset_names or [config["rlds"]["dataset_name"]])
+    components = comb01_components(rlds_root, config['rlds']['dataset_name'], dataset_names)
     log_startup(f"verified recorded-EEF source schema for {verified_sources} task datasets")
     if args.dry_run:
         print(f"Dream-VLX official trainer (base={checkpoint.name}):")
@@ -712,6 +767,8 @@ def main(expected_objective: str | None = None) -> None:
             sys.argv = official_argv
     log_startup(f"registering RLDS dataset {config['rlds']['dataset_name']}")
     register_dataset(dream_root, config["rlds"]["dataset_name"], dataset_names, configured_contract)
+    if components:
+        register_comb01(rlds_root, config['rlds']['dataset_name'], components)
     if objective == SOFT_FEEDBACK:
         from prismatic.vla.datasets.rlds.oxe.configs import OXE_DATASET_CONFIGS
         # Explicit statistics prevent the backend's default split='all' scan.

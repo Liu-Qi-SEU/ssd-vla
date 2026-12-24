@@ -85,8 +85,8 @@ def main():
     target, destination = condition['target'], condition['destination']
     args = simulation_args(config, out)
     args.update(eval_mode=True, eval_video_log=True, collect_data=False,
-                eval_video_save_dir=str(out / 'video'), policy_name='DreamRoboTwin',
-                ckpt_setting='checkpoint-3000', need_plan=True, save_data=False,
+                eval_video_save_dir=str(out / 'video'), policy_name='SSD-VLA',
+                ckpt_setting=Path(c['checkpoint']).name if c.get('checkpoint') else 'step'+str(c.get('checkpoint_step',10000)), need_plan=True, save_data=False,
                 layout_index=layout)
     task = task6_cup_bowl_destination_composition_v2()
     video = out / 'video' / f'episode{cli.index}.mp4'

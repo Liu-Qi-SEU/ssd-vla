@@ -3,7 +3,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-PROTOCOL = 'comb9_center_bottle_side_mug_handle_prompt_tcp1cm_eval25_v2'
+PROTOCOL = 'comb9_opposite_bottle_language_prompts_tcp1cm_probe_v1'
 CRITERION = 'comb9_mug_same_side_grasp_lift4cm_inactive_tcp1cm_history_v1'
 TCP_LIMIT_M = .01
 
