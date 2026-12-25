@@ -13,7 +13,6 @@ import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -26,15 +25,18 @@ from dream_robotwin.data.action_contract import (
     ACTION_HORIZON,
     decode_relative_eef_actions,
 )
-from dream_robotwin.data.pose import eef_state_to_robotwin_action, eef_state_vector_from_observation
+from dream_robotwin.data.pose import eef_state_to_robotwin_action
 from dream_robotwin.data import chunk_start_action
 from dream_robotwin.data.validation import validate_action_statistics
-from XPolicyLab.model_template import ModelTemplate
-from XPolicyLab.utils.process_data import unpack_robot_state
+from dream_robotwin.soft_feedback.runtime import policy_dtype
+from . import inference
 
-
-def _state_vector(obs: dict[str, Any]) -> np.ndarray:
-    return eef_state_vector_from_observation(obs)
+try:
+    from XPolicyLab.model_template import ModelTemplate
+except ModuleNotFoundError as exc:
+    if exc.name != 'XPolicyLab':
+        raise
+    ModelTemplate = object  # The local HTTP policy only needs the methods below.
 
 
 def _as_rgb(value: Any) -> np.ndarray:
@@ -128,30 +130,15 @@ class Model(ModelTemplate):
                 "checkpoints trained with a different action definition must be retrained before evaluation"
             )
 
-        # Dream selects the ALOHA action constants at import time by inspecting argv.
         validate_action_statistics(dataset_stats)
-        if "aloha" not in " ".join(sys.argv).lower():
-            sys.argv.append("--aloha")
         sys.path.insert(0, str(self.dream_root))
         from dreamvla.configuration_dreamvl import DreamVLAConfig
         from dreamvla.modeling_dreamvl import DreamVLAForActionPrediction
-        from experiments.robot.openvla_utils import (
-            get_action_head,
-            get_noisy_action_projector,
-            get_processor,
-            get_proprio_projector,
-            normalize_proprio,
-            prepare_images_for_vla,
-        )
         from peft import PeftModel
-        from prismatic.vla.constants import ACTION_DIM, ACTION_PROPRIO_NORMALIZATION_TYPE, NUM_ACTIONS_CHUNK
-
-        if (ACTION_DIM, NUM_ACTIONS_CHUNK, ACTION_PROPRIO_NORMALIZATION_TYPE.value) != (14, 25, "bounds"):
-            raise ValueError("Dream constants must be 14D, H=25, BOUNDS for this RoboTwin contract")
 
         requested_device = str(cfg.get("device", "cuda:0"))
         self.device = torch.device(requested_device if torch.cuda.is_available() else "cpu")
-        self.dtype = torch.bfloat16 if self.device.type == "cuda" else torch.float32
+        self.dtype = policy_dtype(self.device)
         attention = str(cfg.get("attention_implementation", "sdpa"))
         vla_cfg = DreamVLAConfig.from_pretrained(
             self.base_model_path, n_action_bins=256, norm_stats={}, local_files_only=True
@@ -171,7 +158,7 @@ class Model(ModelTemplate):
         adapter_config = json.loads((lora_path / "adapter_config.json").read_text())
         if "visual" in (adapter_config.get("modules_to_save") or []):
             # Match training FP32 visual weights before PEFT loads them;
-            # the forward path still uses BF16 autocast on CUDA.
+            # the forward path uses the native CUDA autocast precision.
             base.visual.float()
         self.model = PeftModel.from_pretrained(base, lora_path, local_files_only=True)
         # predict_action is a method on the wrapped Dream model, so make the
@@ -183,21 +170,7 @@ class Model(ModelTemplate):
         if self.unnorm_key not in self.model.norm_stats:
             raise KeyError(f"dataset statistics key is missing: {self.unnorm_key}")
 
-        helper_cfg = SimpleNamespace(
-            pretrained_checkpoint=str(self.checkpoint),
-            use_l1_regression=False,
-            use_diffusion=False,
-            use_flow_matching=self.action_method == "flow_matching",
-            num_diffusion_steps_train=50,
-            num_diffusion_steps_inference=50,
-            center_crop=True,
-            num_images_in_input=3,
-            use_proprio=True,
-            unnorm_key=self.unnorm_key,
-        )
-        self._prepare_images = prepare_images_for_vla
-        self._normalize_proprio = normalize_proprio
-        self.processor = get_processor(helper_cfg)
+        self.processor = inference.processor(self.checkpoint)
         self.soft_feedback_codec = None
         if self.use_soft_feedback:
             from dream_robotwin.soft_feedback.runtime import load_codec
@@ -235,12 +208,9 @@ class Model(ModelTemplate):
         # Its checkpoint has no continuous action head or noisy-action projector.
         self.action_head = None
         self.noisy_action_projector = None
-        if not self.use_discrete_diffusion:
-            self.action_head = get_action_head(helper_cfg, hidden).to(self.device).eval()
-            self.noisy_action_projector = get_noisy_action_projector(helper_cfg, hidden).to(self.device).eval()
-        self.proprio_projector = get_proprio_projector(helper_cfg, hidden, proprio_dim=14).to(
-            device=self.device, dtype=self.dtype
-        ).eval()
+        self.proprio_projector = inference.load_projector(
+            self.dream_root, self.checkpoint, hidden, self.device, self.dtype
+        )
 
         self.flow_steps = int(cfg.get("flow_steps", cfg.get("steps", 1)))
         self.sampling_steps = self.flow_steps
@@ -323,7 +293,7 @@ class Model(ModelTemplate):
         self.case_meta: dict[str, Any] = {}
         print(
             f"[DreamRoboTwin] loaded checkpoint={self.checkpoint} "
-            f"base={self.base_model_path} device={self.device} attention={attention} "
+            f"base={self.base_model_path} device={self.device} dtype={self.dtype} attention={attention} "
             f"objective={self.action_method} steps={self.sampling_steps} "
             f"prediction_horizon={self.action_chunk} execution_horizon={self.execution_horizon} "
             f"stage_reasoning={self.stage_reasoning_enabled}",
@@ -364,7 +334,7 @@ class Model(ModelTemplate):
             np.asarray(_image(vision, "cam_left_wrist")),
             np.asarray(_image(vision, "cam_right_wrist")),
         ]
-        images = self._prepare_images(images, SimpleNamespace(center_crop=True))
+        images = inference.prepare_images(images)
         prompt = f"What action should the robot take to {self.instruction}?"
         conversation = [
             {
@@ -380,7 +350,7 @@ class Model(ModelTemplate):
         elif getattr(self, "use_decimal_d3pm", False):
             from dream_robotwin.prompts import build_action_messages
             conversation = build_action_messages(self.instruction, len(images), self.decimal_codec.config)
-        chunk_start_state = _state_vector(self.last_obs)
+        chunk_start_state = inference.state_vector(self.last_obs)
         stage_summary = None
         stage_record = None
         if self.stage_reasoning_enabled:
@@ -393,8 +363,8 @@ class Model(ModelTemplate):
                     np.asarray(_image(previous_vision, "cam_left_wrist")),
                     np.asarray(_image(previous_vision, "cam_right_wrist")),
                 ]
-                previous_images = self._prepare_images(previous_images, SimpleNamespace(center_crop=True))
-                previous_state = _state_vector(self.previous_obs).tolist()
+                previous_images = inference.prepare_images(previous_images)
+                previous_state = inference.state_vector(self.previous_obs).tolist()
             stage_summary, stage_record = self._infer_task_progress(
                 previous_images, images, previous_state, chunk_start_state.tolist()
             )
@@ -406,7 +376,7 @@ class Model(ModelTemplate):
         pixel_values = inputs.pop("pixel_values").to(dtype=self.dtype)
         stats = self.model.norm_stats[self.unnorm_key]["proprio"]
         proprio = torch.as_tensor(
-            self._normalize_proprio(chunk_start_state, stats),
+            inference.normalize_proprio(chunk_start_state, stats),
             dtype=self.dtype,
             device=self.device,
         ).unsqueeze(0)
@@ -516,7 +486,7 @@ class Model(ModelTemplate):
                     + "\n"
                 )
         packed = np.stack([eef_state_to_robotwin_action(action) for action in executable_actions])
-        return unpack_robot_state(packed, "ee", {"arm_dim": [7, 7], "ee_dim": [1, 1]}, source_type="obs")
+        return inference.unpack_actions(packed)
 
     def _infer_task_progress(self, previous_images, current_images, previous_state, current_state):
         from dream_robotwin.soft_feedback.stage_reasoning import build_stage_messages

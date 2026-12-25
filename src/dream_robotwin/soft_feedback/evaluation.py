@@ -11,7 +11,7 @@ from dream_robotwin.data.action_contract import decode_relative_eef_actions, enc
 from dream_robotwin.data import chunk_start_action
 
 from .config import digest
-from .runtime import load_codec
+from .runtime import load_codec, policy_dtype
 
 
 def load_policy(checkpoint, base_checkpoint, backend, device):
@@ -24,7 +24,7 @@ def load_policy(checkpoint, base_checkpoint, backend, device):
     from prismatic.models.projectors import ProprioProjector
     from transformers import AutoProcessor
 
-    dtype = torch.bfloat16 if device.type == "cuda" else torch.float32
+    dtype = policy_dtype(device)
     processor = AutoProcessor.from_pretrained(checkpoint, trust_remote_code=True, local_files_only=True)
     codec = load_codec(processor.tokenizer, checkpoint, backbone=base_checkpoint)
     statistics = json.loads((checkpoint / "dataset_statistics.json").read_text())[codec.config["dataset_name"]]

@@ -1,52 +1,49 @@
-# SSD-VLA 公司工作站部署
+# SSD-VLA 工作站安装
 
-发布仓库由 GitHub 代码、ModelScope 模型、场景和轨迹三个仓库组成。公司工作站没有 Agent 时，仍可用一条命令完成自检、下载和策略服务启动；脚本会逐文件核对 SHA-256，不会把半截权重当成可用模型。
+适用于 Linux x86-64、Python 3.10–3.12 和已装 NVIDIA 驱动的工作站。以下命令均在已有的 `ssd-vla` 仓库根目录执行（这里能看到 `README.md` 和 `deploy.sh`）。旧版仓库先执行一次 `git pull --ff-only`。
 
-## 联网部署
+~~~bash
+bash install.sh
+~~~
 
-Ubuntu + NVIDIA 驱动已经安装好后，在仓库根目录执行：
+默认安装 **Comb10、step10000 的独立策略环境**，并验证基座、权重和配套场景。安装器会查找可用的 Python，在项目内创建或复用 `.venv-ssd`，保留原来的 `.venv` 和 Conda 环境。无需 sudo、手动安装 torch、再次克隆已有目录或手动应用补丁。中断后重复同一条命令。首次安装需要下载数 GB 的 Python 软件包；如果没有本地模型，还需要约 20 GB 下载空间。建议准备至少 40 GB 可用磁盘空间。
 
-```bash
-./deploy.sh --task comb10 --step 10000 --download --serve
-```
+- **预检**：出现 `SSD-VLA 预检通过` 表示 CUDA 矩阵运算、选定文件的 SHA-256、推理模块、三路图像预处理、动作编码和场景索引检查通过。记录见 `deployment/last_check.json`。`--no-gpu` 仅用于无卡检查，跳过 CUDA 运算，不能用于启动服务。
+- **启动**：如需安装后直接启动，使用 `bash install.sh --serve`。已通过预检的机器也可以用 `bash deploy.sh --offline --policy-only --serve`。出现 `READY ssd_vla_10000 8988` 才表示模型加载完成，服务监听 `127.0.0.1:8988`。在前台按 Ctrl+C 停止。
+- **仿真**：上述入口安装的是策略端。完整闭环还需独立的 RoboTwin、XPolicyLab、SAPIEN、Vulkan、ffmpeg 和外部资产，详见[仿真说明](../simulation/README.md)。Comb01–09 暂无统一闭环入口；训练环境另见[主说明](../README.md)。
 
-第一次运行会创建 .venv，安装轻量运行依赖，锁定并补丁化 Dream-VLX，然后从 ModelScope 下载 Dream-VL-7B、Comb10 权重和仿真场景。PyTorch 不会被脚本强制替换；请预先安装与工作站 CUDA/驱动匹配的 CUDA 版 PyTorch。服务启动后监听 `127.0.0.1:8988`。
+## 已有模型或公司内网
 
-只准备全部十个模型和场景，不启动服务：
+默认复用以下目录（仅前三个数据目录用于本次安装，训练轨迹可选）：
 
-```bash
-./deploy.sh --task all --step 10000 --download --check
-```
+~~~text
+ssd-vla/
+  data/Dream-VL-7B/
+  data/SSD-VLA-Comb/
+  data/SSD-VLA-RoboTwin/
+  data/SSD-VLA-Trajectories/
+  third_party/Dream-VLX-SSD/
+~~~
 
-Comb08、Comb10 的 step5000 补充权重：
+数据根目录可用 `SSD_VLA_ROOT` 指定，后端目录可用 `DREAM_VLX_ROOT` 指定。安装器会把干净的 Git 工作树切换到锁定的历史版本；有本地改动且需要换版本时停止，不强制覆盖。已打补丁的后端可以直接复用。已有文件逐项验证；遇到 Git LFS 指针会尝试只取对应文件。普通文件缺失时联网模式会使用 ModelScope SDK；已有文件完整时无需调用 SDK。不要把访问令牌写进命令或 Git URL。
 
-```bash
-./deploy.sh --task comb10 --step 5000 --download --check
-```
+安装器优先使用 PyTorch cu128 源，失败时尝试已配置的 pip 源。可通过 `SSD_VLA_TORCH_INDEX` 和 `PIP_INDEX_URL` 指定可访问的镜像。默认使用 torch 2.7.1 和 torchvision 0.22.1；在 Turing GPU（例如 Quadro RTX 6000）上选择 FP16，在 Ampere 或更新的 GPU 上选择 BF16。FP16 是兼容路径，需在目标卡验证显存和输出；不要将预检结果作为评测成绩。
 
-## 公司内网或离线部署
+若 pip 源不可达，已有配套的 Python 3.10 离线包时，把 `ssd-vla-linux-py310-cu128.tar` 原样放在仓库根目录，再运行 `bash install.sh` 即可。脚本会先按仓库内的校验值核对文件，再解包安装。原始离线包单独交付，不包含模型。
 
-先在能联网的机器把本仓库和 `data/` 目录完整下载，再连同固定版本的 Dream-VLX checkout 一起复制到工作站。目录可放在任意位置：
+也可在同架构、相同 Python 小版本的联网 Linux 机器上自行准备离线目录：
 
-```bash
-export SSD_VLA_ROOT=/opt/ssd-vla/data
-export DREAM_VLX_ROOT=/opt/ssd-vla/third_party/Dream-VLX-SSD
-export ROBOTWIN_ROOT=/opt/ssd-vla/RoboTwin
-./deploy.sh --task comb10 --step 10000 --offline --check
-```
+~~~bash
+python -m pip download -d wheelhouse --only-binary=:all: --extra-index-url https://download.pytorch.org/whl/cu128 -r deployment/requirements-policy.txt pip==25.3 torch==2.7.1+cu128 torchvision==0.22.1+cu128
+~~~
 
-策略服务只要求 Dream-VLX、已发布模型和 PyTorch；仿真闭环还需要 `ROBOTWIN_ROOT/XPolicyLab`、SAPIEN、Vulkan、transforms3d 和 ffmpeg。离线检查会把缺失项逐条列出。
+将整个 `wheelhouse/` 放到目标仓库根目录，脚本会自动使用本地包。完全离线时还需提前复制完整的 `data/` 以及带 Git 元数据的固定版本 Dream-VLX，执行 `bash install.sh --offline`。如目录仅有指针文件，需先在联网机器补齐 LFS 实体。离线模式不从网络补文件。
 
-## 部署前提
+## 其他检查
 
-- Linux、Python 3.10 或更高版本；
-- NVIDIA 驱动和可用 CUDA GPU；服务启动时 `torch.cuda.is_available()` 必须为真；
-- 与驱动匹配的 PyTorch；
-- 仿真闭环使用 RoboTwin/XPolicyLab 的固定 checkout，外部代码不在本仓库中重复分发；
-- Comb03 的刀模型仍按 `SSD-VLA-RoboTwin/sources.json` 的许可和校验值准备。
+~~~bash
+bash install.sh --task all
+bash install.sh --task comb10 --step 5000
+~~~
 
-脚本会生成 `deployment/last_check.json`，记录任务、checkpoint、Python、GPU、外部 commit 和数据根目录。任何一项哈希不匹配或路径缺失都会在启动前停止。
-
-## 当前边界
-
-公开发布内容已经完成本地 39 项测试、10 个训练配置 dry-run、仿真 48 个索引文件校验和全部轨迹仓校验。公司工作站的外部 RoboTwin/XPolicyLab、CUDA、Vulkan 组合尚未在本机做完整 GPU 闭环验收，因此第一次部署仍需执行 `--check`；检查通过后才允许启动服务。Comb10 已提供直接可运行的策略服务入口，Comb01–09 使用对应的 RoboTwin 评测脚本和配置。
+第一条核对十套 step10000 权重和场景，第二条只核对指定的补充权重。step5000 仅适用于 Comb08、Comb10。若已有独立部署环境，`SSD_VLA_PYTHON` 可直接指定 `deploy.sh` 使用的解释器。

@@ -11,6 +11,11 @@ dist/
 
 # Environments and local configuration
 .venv/
+/.venv-ssd/
+/third_party/
+/wheelhouse/
+/.wheels.*/
+/deployment/last_check.json
 venv/
 env/
 .env

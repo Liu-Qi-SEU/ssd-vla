@@ -35,7 +35,7 @@ For closed-loop integration, install RoboTwin with its official assets and XPoli
 
 ~~~bash
 # Policy terminal, after downloading and verifying the checkpoint
-python simulation/serve_comb10.py --port 8988
+bash deploy.sh --policy-only --offline --serve --port 8988
 # Simulation terminal, once the policy prints READY
 python simulation/comb10.py --condition paraphrase --target stack --pair 0 --calls 2 --port 8988
 ~~~

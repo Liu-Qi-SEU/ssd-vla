@@ -185,6 +185,12 @@ def input_embedding(model):
     return (model.module if hasattr(model, "module") else model).get_input_embeddings()
 
 
+def policy_dtype(device):
+    if device.type != 'cuda':
+        return torch.float32
+    return torch.bfloat16 if torch.cuda.get_device_capability(device)[0] >= 8 else torch.float16
+
+
 def predict_logits(model, codec, batch, features, device, proprio_projector=None):
     ids = batch["input_ids"].to(device)
     positions = batch["action_positions"].to(device)
@@ -205,7 +211,7 @@ def predict_logits(model, codec, batch, features, device, proprio_projector=None
                                             batch_size=ids.shape[0], device=device)
         features = torch.cat((time_embedding.to(features.dtype), features), dim=1)
     proprio = batch["proprio"].to(device=device, dtype=torch.float32).reshape(ids.shape[0], 14)
-    with torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
+    with torch.autocast(device_type=device.type, dtype=policy_dtype(device), enabled=device.type == "cuda"):
         # Passing inputs_embeds here would bypass Dream's image injection.
         output = model(input_ids=ids, attention_mask=batch["attention_mask"].to(device),
                        pixel_values=batch["pixel_values"].to(device=device, dtype=next(model.parameters()).dtype),

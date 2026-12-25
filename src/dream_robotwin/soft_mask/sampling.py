@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import torch
 
-from .runtime import ActionModelBridge, make_head
+from .bridge import ActionModelBridge
 from .structural import arm_ambiguity
 from dream_robotwin.soft_feedback.config import (STRUCTURAL_PROTOCOLS, V5_PROTOCOLS, REFINEMENT_PROTOCOLS,
                                                  DENOISING_PROTOCOL, V7_DENOISING_PROTOCOL, SOFT_SIMPLEX_PROTOCOL,
@@ -40,6 +40,7 @@ def sample_actions(model, codec, inputs, proprio, proprio_projector, calls=4, tr
         output = trajectory(adapter, calls, trace=trace)
         return codec.representation.decode(output.field_logits.float().softmax(-1))[0].cpu().numpy()
     if codec.config['feedback'] == 'soft_mask':
+        from .runtime import make_head
         checkpoint = getattr(codec, 'transparency_checkpoint', None)
         if checkpoint is None:
             raise ValueError('Load a checkpoint including the trained TransparencyHead before inference')

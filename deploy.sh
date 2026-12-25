@@ -1,27 +1,19 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
-
-OFFLINE=0
-for arg in "$@"; do
-  [[ "$arg" == "--offline" ]] && OFFLINE=1
-done
-if [[ "$OFFLINE" == "1" ]]; then
-  export SSD_VLA_BOOTSTRAP=0
-fi
-
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PYTHON="${SSD_VLA_PYTHON:-python3}"
-
-if [[ "${SSD_VLA_BOOTSTRAP:-1}" == "1" && ! -x "$ROOT/.venv/bin/python" ]]; then
-  "$PYTHON" -m venv "$ROOT/.venv"
-  "$ROOT/.venv/bin/python" -m pip install --upgrade pip
-  # Keep the bootstrap deterministic and avoid replacing a site's CUDA PyTorch.
-  "$ROOT/.venv/bin/python" -m pip install "modelscope==1.37.1" "numpy>=1.24" "Pillow>=9.0" "PyYAML>=6.0" "scipy>=1.10"
-  "$ROOT/.venv/bin/python" -m pip install --no-deps -e "$ROOT"
+offline=0
+for arg in "$@"; do
+  if [[ "$arg" == --offline || "$arg" == --help ]]; then offline=1; fi
+done
+if [[ -n "${SSD_VLA_PYTHON:-}" ]]; then
+  py="$SSD_VLA_PYTHON"
+elif [[ -x "$ROOT/.venv-ssd/bin/python" ]]; then
+  py="$ROOT/.venv-ssd/bin/python"
+elif [[ $offline == 0 && "${SSD_VLA_BOOTSTRAP:-1}" == 1 ]]; then
+  exec env SSD_VLA_WITH_SIM_CHECK=1 bash "$ROOT/install.sh" "$@"
+else
+  py=python
+  if ! command -v python >/dev/null; then py=python3; fi
 fi
-
-if [[ -x "$ROOT/.venv/bin/python" ]]; then
-  PYTHON="$ROOT/.venv/bin/python"
-fi
-
-exec "$PYTHON" "$ROOT/scripts/deploy.py" --repo-root "$ROOT" "$@"
+export USE_TF=0 TF_CPP_MIN_LOG_LEVEL=2 PYTHONNOUSERSITE=1 MKL_THREADING_LAYER=GNU
+exec "$py" "$ROOT/scripts/deploy.py" --repo-root "$ROOT" "$@"

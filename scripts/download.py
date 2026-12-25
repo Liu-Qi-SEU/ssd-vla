@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import shutil
+import subprocess
 import tarfile
 import tempfile
 from pathlib import Path
@@ -27,6 +28,25 @@ def checked(path, expected):
         raise ValueError(f'Missing or wrong SHA-256: {path}')
 
 
+def restore_lfs(root, key, offline):
+    """A completed Git checkout can still contain small LFS pointer files."""
+    path = root / key
+    if not (root / '.git').exists():
+        return
+    if path.is_file():
+        if path.stat().st_size > 1024 or not path.read_bytes().startswith(b'version https://git-lfs.github.com/spec/v1'):
+            return
+    elif not subprocess.run(['git', '-C', str(root), 'ls-files', '--', key], capture_output=True).stdout:
+        return
+    print(f'正在补齐 Git LFS 文件：{key}', flush=True)
+    cmd = ['git', '-C', str(root), 'lfs']
+    args = ['checkout', '--', key] if offline else ['pull', '--include=' + key, '--exclude=']
+    result = subprocess.run(cmd + args, capture_output=True)
+    if result.returncode or not path.is_file() or (
+            path.stat().st_size <= 1024 and path.read_bytes().startswith(b'version https://git-lfs.github.com/spec/v1')):
+        raise ValueError(f'{path} 尚未下载完整。请检查 Git LFS、网络或离线文件。')
+
+
 def fetch(root, repo, tasks, args):
     name = repo.split('/')[-1]
     dataset = name in ('SSD-VLA-RoboTwin', 'SSD-VLA-Trajectories')
@@ -39,6 +59,7 @@ def fetch(root, repo, tasks, args):
         if name == 'SSD-VLA-Trajectories' and key.endswith('raw.tar') and not args.raw:
             continue
         path = root / key
+        restore_lfs(root, key, args.offline)
         refresh = (args.refresh_scenes and name == 'SSD-VLA-RoboTwin' and
                    path.is_file() and sha256(path) != expected)
         if (refresh or not path.is_file()) and not args.offline:
@@ -53,6 +74,8 @@ def fetch(root, repo, tasks, args):
                     os.replace(Path(tmp) / key, path)
             else:
                 download(repo, key, revision=revision, local_dir=str(root))
+        if path.is_file() and path.stat().st_size > 1024 ** 3:
+            print(f'校验 {path.name} …', flush=True)
         checked(path, expected)
     if name == 'SSD-VLA-Comb':
         index = 'supplement_index.json' if suffix else 'model_index.json'
@@ -63,7 +86,7 @@ def fetch(root, repo, tasks, args):
             row, = [r for r in manifest['models'] if r['task'] == task]
             if row['step'] != args.step or row['checkpoint'] != f'{task}/step{args.step}':
                 raise ValueError(f'Wrong checkpoint for {task}')
-    print(f'Checks passed: {root}')
+    print(f'Checks passed: {root}', flush=True)
 
 
 def materialize(folder, base, backend):
