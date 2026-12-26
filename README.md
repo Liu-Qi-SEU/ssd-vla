@@ -40,7 +40,7 @@ For example, run Comb05 with 10 refinement passes per prediction, execute the fi
 | `--step` | Checkpoint training step | 10000, also 5000 for Comb08 and Comb10 |
 | `--port` | Local policy port | 8988 |
 
-The same options work with the menu and `--all`. The simulator discards unexecuted actions before replanning and truncates the final chunk at the step limit. Comb10 can finish earlier on success. Open `outputs/workstation/<timestamp>/README.md` for video links, control counts and prediction counts. Comb01–09 are unscored ID demonstrations. Use the [benchmark protocols](docs/evaluation_scope.md) for success rates.
+The same options work with the menu and `--all`. All ten tasks stop as soon as their success criteria are met, even partway through a prediction. Otherwise they run until the control limit. Open `outputs/workstation/<timestamp>/README.md` for each outcome, video, control count and prediction count. Each run checks one fixed ID scene per task. Use the [benchmark protocols](docs/evaluation_scope.md) for aggregate success rates.
 
 ## Install the Comb10 policy
 

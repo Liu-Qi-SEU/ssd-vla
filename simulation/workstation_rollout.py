@@ -44,6 +44,7 @@ def rollout(args):
     initial = world.snapshot()
     video = EpisodeVideo(out/'head.mp4', (width,height))
     steps = chunks = 0
+    success = False
     try:
         with (out/'actions.jsonl').open('w') as log, (out/'trace.jsonl').open('w') as trace:
             for count in action_prefixes(limit, args.execution_horizon):
@@ -65,19 +66,32 @@ def rollout(args):
                 log.flush()
                 chunks += 1
                 for i, action in enumerate(actions[:count], 1):
-                    world.control(action)
+                    success = world.control(action)
                     steps += 1
                     trace.write(json.dumps(world.snapshot(),allow_nan=False)+'\n')
+                    if success:
+                        break
                     # A boundary frame is captured by the next observation or the final image.
                     if steps % 5 == 0 and i < count:
                         video.write(world.rgb(False)[0])
                 print(f'{args.task} {steps}/{limit}  IK skips {world.skips}', flush=True)
                 report_progress(steps, limit, chunks)
-            video.write(world.rgb(False)[0])
+                if success:
+                    break
+            final_image = world.rgb(False)[0]
+            video.write(final_image)
+            # Hold the last image for review without advancing physics or the model.
+            if success:
+                for _ in range(3):
+                    video.write(final_image)
     finally:
         video.close()
     video.verify()
-    receipt = dict(mode='workstation_closed_loop_v1', scored=False, task=args.task, tag=tag,
+    receipt = dict(mode='workstation_fixed_id_v2', scored=True, task=args.task, tag=tag,
+                   success=success, stop_reason='success' if success else 'step_limit',
+                   success_criterion=world.doc['success_criterion'], outcome=world.outcome.metrics,
+                   physics_steps=world.outcome.ticks, simulation_seconds=world.outcome.ticks * .004,
+                   final_hold_frames=3 if success else 0,
                    checkpoint=info['checkpoint'], calls=args.calls, condition=world.doc['name'],
                    index=0, seed=world.seed, prompt=world.prompt, initial=initial,
                    initial_drift_m=world.initial_drift, final=world.snapshot(),
@@ -86,7 +100,7 @@ def rollout(args):
     tmp = out/'receipt.tmp'
     tmp.write_text(json.dumps(receipt, indent=2, allow_nan=False)+'\n')
     tmp.replace(out/'receipt.json')
-    print(f'闭环演示已完成，视频保存在 {out / "head.mp4"}')
+    print(f'{"任务成功" if success else "达到步数上限，未成功"}，执行 {steps} 步，视频保存在 {out / "head.mp4"}')
 
 
 if __name__ == '__main__':

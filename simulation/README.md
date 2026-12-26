@@ -17,7 +17,7 @@ The [scene dataset](https://www.modelscope.cn/datasets/Shuqiliu/SSD-VLA-RoboTwin
 
 ## Single-GPU demonstrations
 
-Use [the workstation menu](../deployment/WORKSTATION.md) for one fixed physical ID rollout per checkpoint. Comb01–09 use the lightweight SAPIEN controller with measured initial poses, local inverse kinematics, and the three original camera sizes. They are unscored demonstrations. Comb10 uses the existing paired evaluator. The remaining integration notes refer to full benchmark evaluation.
+Use [the workstation menu](../deployment/WORKSTATION.md) for one fixed physical ID rollout per checkpoint. Comb01–09 use the lightweight SAPIEN controller with measured initial poses, local inverse kinematics, and the three original camera sizes. The [workstation checks](workstation/success.py) track the fixed scene's success criteria at each physics step after initialization. A success stops control and discards the unused part of the prediction. Comb10 uses the existing paired evaluator. The remaining integration notes refer to full benchmark evaluation.
 
 ## Comb10: paired language evaluation
 

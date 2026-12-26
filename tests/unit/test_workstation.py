@@ -32,12 +32,15 @@ def test_workstation_menu_and_batch(monkeypatch):
         assert error.value.code == 2
 
 
-@pytest.mark.parametrize('horizon,limit,observations,frames', [
-    (7, 17, [0, 7, 14], [0, 5, 10, 15, 17]),
-    (1, 5, [0, 1, 2, 3, 4], [0, 5]),
-    (25, 3, [0], [0, 3]),
+@pytest.mark.parametrize('horizon,limit,success_at,observations,frames', [
+    (7, 17, None, [0, 7, 14], [0, 5, 10, 15, 17]),
+    (1, 5, None, [0, 1, 2, 3, 4], [0, 5]),
+    (25, 3, None, [0], [0, 3]),
+    (7, 100, 10, [0, 7], [0, 5, 10, 10, 10, 10]),
+    (7, 100, 7, [0], [0, 5, 7, 7, 7, 7]),
+    (7, 9, 9, [0, 7], [0, 5, 9, 9, 9, 9]),
 ])
-def test_replan_from_current_state_and_keep_video_clock(monkeypatch, tmp_path, horizon, limit,
+def test_replan_from_current_state_and_keep_video_clock(monkeypatch, tmp_path, horizon, limit, success_at,
                                                         observations, frames):
     monkeypatch.syspath_prepend(str(ROOT / 'simulation'))
     import workstation_rollout as sim
@@ -46,7 +49,8 @@ def test_replan_from_current_state_and_keep_video_clock(monkeypatch, tmp_path, h
 
     class World:
         prompt, seed, initial_drift, skips = 'Test', 1, 0, [0, 0]
-        doc = dict(name='test', max_control_steps=600)
+        doc = dict(name='test', max_control_steps=600, success_criterion='test')
+        outcome = SimpleNamespace(ticks=0, metrics={})
 
         def rgb(self, all_views):
             return [np.array([len(controls)], dtype=np.uint8)] * (3 if all_views else 1)
@@ -59,6 +63,8 @@ def test_replan_from_current_state_and_keep_video_clock(monkeypatch, tmp_path, h
 
         def control(self, action):
             controls.append(int(action[0]))
+            self.outcome.ticks += 10
+            return len(controls) == success_at
 
     def request(port, method, payload=None):
         if method == 'GET':
@@ -81,7 +87,12 @@ def test_replan_from_current_state_and_keep_video_clock(monkeypatch, tmp_path, h
     sim.rollout(SimpleNamespace(task='comb05', port=8988, step=10000, calls=3,
                                 execution_horizon=horizon, max_steps=limit))
     assert requests == observations
-    assert len(controls) == limit
-    for start, end in zip(observations, observations[1:] + [limit]):
+    end_step = success_at or limit
+    result = json.loads(next(tmp_path.rglob('receipt.json')).read_text())
+    assert result['success'] == bool(success_at)
+    assert result['stop_reason'] == ('success' if success_at else 'step_limit')
+    assert result['steps'] == len(controls) == end_step
+    assert result['physics_steps'] == end_step * 10
+    for start, end in zip(observations, observations[1:] + [end_step]):
         assert controls[start:end] == list(range(start * 100, start * 100 + end - start))
     assert recorded == frames

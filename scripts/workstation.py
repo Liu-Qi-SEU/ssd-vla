@@ -114,7 +114,8 @@ def episode(task, folder, args):
             or record['execution_horizon'] != args.execution_horizon or record['max_steps'] != limit
             or record['prediction_horizon'] != PREDICTION_HORIZON
             or not 0 < record['steps'] <= limit
-            or (record['steps'] < limit and not record.get('success'))
+            or type(record.get('success')) is not bool
+            or (record['steps'] < limit and not record['success'])
             or record['chunks'] != (record['steps'] + args.execution_horizon - 1) // args.execution_horizon
             or not video.is_file() or video.stat().st_size == 0):
         raise RuntimeError('输出与所选模型、控制参数不匹配或视频缺失。')
@@ -213,7 +214,7 @@ def main():
         print('预检通过。', flush=True)
         index = folder/'README.md'
         index.write_text(f'# SSD-VLA · step{args.step} · 每次预测推理 {args.calls} 轮，执行前 {args.execution_horizon} 步\n\n'
-                         '本表只检查闭环运行和视频生成情况。任务成败请查看录像及原始记录。\n\n')
+                         '每个模型运行一个固定 ID 场景。任务成功时立即停止，视频校验单独记录。\n\n')
         failures = []
         for number, task in enumerate(tasks, 1):
             print(f'\n[{number}/{len(tasks)}] {task}  |  {catalog.CASES[task][1]}', flush=True)
@@ -221,7 +222,8 @@ def main():
                 video, record = episode(task,folder,args)
                 link = folder / (task + '.mp4')
                 link.symlink_to(video.relative_to(folder))
-                summary = f'执行 {record["steps"]}/{record["max_steps"]} 步，预测 {record["chunks"]} 次'
+                status = '任务成功' if record['success'] else '达到步数上限，未成功'
+                summary = f'{status} · 执行 {record["steps"]}/{record["max_steps"]} 步，预测 {record["chunks"]} 次'
                 print(f'  {summary}，视频校验通过。\n  视频  {link}',flush=True)
                 result = f'{summary} · [视频]({link.name}) · [记录]({video.with_name("receipt.json").relative_to(folder)})'
             except (OSError, ValueError, RuntimeError, KeyError) as exc:

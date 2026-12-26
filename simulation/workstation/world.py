@@ -9,6 +9,7 @@ import yaml
 
 import catalog
 from ssd_paths import OVERLAY, ROBOTWIN, PROJECT_DIR
+from .success import Outcome
 
 HERE = Path(__file__).parent
 OBJECTS = HERE / 'objects'
@@ -233,6 +234,8 @@ class World:
         self.masks = [np.isin(np.arange(robot.dof), g[:6]).astype(np.int32) for g in self.groups]
         self.previous = robot.get_qpos().copy()
         self.skips = [0,0]
+        # Count only policy physics steps, never the scripted handoff/settling.
+        self.outcome = Outcome(self)
 
     def tick(self):
         self.robot.set_qf(self.robot.compute_passive_force(gravity=True, coriolis_and_centrifugal=True))
@@ -347,7 +350,10 @@ class World:
                     self.joints[i].set_drive_target(float(previous[i]+(q[i]-previous[i])*tick/10))
                     self.joints[i].set_drive_velocity_target(float(vel[i]))
             self.tick()
+            if self.outcome.observe():
+                break
         self.previous = q
+        return self.outcome.success
 
     def snapshot(self):
         result = {}
