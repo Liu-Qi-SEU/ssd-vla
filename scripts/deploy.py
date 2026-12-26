@@ -108,7 +108,10 @@ def parse_args() -> argparse.Namespace:
 def resolve(args: argparse.Namespace) -> dict[str, Path]:
     repo = args.repo_root.resolve()
     data = (args.root or Path(os.getenv("SSD_VLA_ROOT", repo / "data"))).expanduser().resolve()
-    robotwin = (args.robotwin_root or Path(os.getenv("ROBOTWIN_ROOT", repo / "RoboTwin"))).expanduser().resolve()
+    os.environ['SSD_VLA_ROOT'] = str(data)  # ssd_paths resolves the scene root at import time.
+    sys.path.insert(0, str(repo / 'simulation'))
+    from ssd_paths import robotwin_root
+    robotwin = robotwin_root(repo, args.robotwin_root)
     dream = (args.dream_vlx_root or Path(os.getenv("DREAM_VLX_ROOT", repo / "third_party" / "Dream-VLX-SSD"))).expanduser().resolve()
     softmask = (args.softmask_root or Path(os.getenv("SSD_VLA_SOFTMASK_ROOT", repo / "third_party" / "ssd-softmask"))).expanduser().resolve()
     return dict(repo=repo, data=data, robotwin=robotwin, dream=dream, softmask=softmask)
@@ -202,9 +205,16 @@ def download(paths: dict[str, Path], args: argparse.Namespace) -> None:
 
 def check_external(paths: dict[str, Path], args: argparse.Namespace) -> None:
     if not args.policy_only:
-        if not (paths["robotwin"] / "XPolicyLab").is_dir():
+        if args.task == 'comb10':
+            from ssd_paths import check_assets
+            try:
+                check_assets(paths['robotwin'])
+            except ValueError as exc:
+                raise DeployError(str(exc)) from exc
+        elif not (paths["robotwin"] / "XPolicyLab").is_dir():
             raise DeployError(f"缺少 RoboTwin/XPolicyLab：{paths['robotwin']}；设置 ROBOTWIN_ROOT 后重试")
-        if shutil.which("ffmpeg") is None:
+        bundled_sim = paths['repo'] / '.venv-sim/bin/python'
+        if shutil.which("ffmpeg") is None and not (args.task == 'comb10' and bundled_sim.is_file()):
             raise DeployError("缺少 ffmpeg；仿真视频输出需要它")
     if not (paths["dream"] / "vla").is_dir():
         raise DeployError(f"缺少 Dream-VLX/vla：{paths['dream']}")

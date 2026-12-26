@@ -10,7 +10,19 @@ bash install.sh
 
 - **预检**：出现 `SSD-VLA 预检通过` 表示 CUDA 矩阵运算、选定文件的 SHA-256、推理模块、三路图像预处理、动作编码和场景索引检查通过。记录见 `deployment/last_check.json`。`--no-gpu` 仅用于无卡检查，跳过 CUDA 运算，不能用于启动服务。
 - **启动**：如需安装后直接启动，使用 `bash install.sh --serve`。已通过预检的机器也可以用 `bash deploy.sh --offline --policy-only --serve`。出现 `READY ssd_vla_10000 8988` 才表示模型加载完成，服务监听 `127.0.0.1:8988`。在前台按 Ctrl+C 停止。
-- **仿真**：上述入口安装的是策略端。完整闭环还需独立的 RoboTwin、XPolicyLab、SAPIEN、Vulkan、ffmpeg 和外部资产，详见[仿真说明](../simulation/README.md)。Comb01–09 暂无统一闭环入口；训练环境另见[主说明](../README.md)。
+- **仿真**：Comb10 的独立闭环使用 SAPIEN 和 RoboTwin 的资产子集，无需单独安装 XPolicyLab。其他任务的集成要求见[仿真说明](../simulation/README.md)。
+
+## 在第二个终端运行 Comb10
+
+保持显示 `READY ssd_vla_10000 8988` 的第一终端运行。在同一工作站的第二终端进入仓库根目录，执行：
+
+~~~bash
+bash sim.sh
+~~~
+
+首次从 GitHub Release 获取[仿真离线包](https://github.com/Liu-Qi-SEU/ssd-vla/releases/download/comb10-sim-v1/comb10-linux-py310-v1.tar.gz)并核验 SHA-256。若工作站不能下载附件，可由另一台机器下载后原名放到仓库根目录，执行 `bash sim.sh --offline`。无需解压。包适用于 Linux x86-64、Python 3.10 的 .venv-ssd，需要支持 Vulkan 光追的 NVIDIA 驱动。脚本创建独立的 .venv-sim，安装包内依赖，使用 third_party/comb10-v1/RoboTwin。原有 ROBOTWIN_ROOT 环境变量优先。默认使用 FFmpeg/libx264，缺失时使用 OpenCV 的 MPEG-4 编码。
+
+默认跑 ID 的 Stack cup.，step10000、soft2、pair 0。成功执行完一场会打印视频路径；同目录 receipt.json 的 success 表示任务是否成功。结果默认在 outputs/comb10/step10000/id/stack/calls2/pair000/。已有结果不会覆盖。下一场可用 `bash sim.sh --target open`；加 `--condition paraphrase` 选择 OOD，`--calls 1` 或 `--calls 10` 可更改推理轮数。
 
 ## 已有模型或公司内网
 

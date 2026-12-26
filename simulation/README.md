@@ -31,7 +31,7 @@ python scripts/download.py --simulation --task comb10
 python simulation/comb10.py --condition paraphrase --target open --pair 0 --inspect
 ~~~
 
-For closed-loop integration, install RoboTwin with its official assets and XPolicyLab, set ROBOTWIN_ROOT to the RoboTwin checkout containing the XPolicyLab directory, and follow the model setup in the main README. The reference XPolicyLab checkout is fd420490b78219982cd0f72273f83102f82bfffa. The policy and simulator are separate processes on the same host. Use a policy environment with the Dream-VLX backend, and a simulator environment with SAPIEN, Vulkan, transforms3d, NumPy, PyYAML, Pillow and ffmpeg. Run the following commands in their respective terminals with the same SSD_VLA_ROOT and SSD_VLA_RUNS (defaults: data and outputs in this repository):
+For the standalone Comb10 rollout on Linux x86-64 and CPython 3.10, start the policy as shown below, then run **bash sim.sh** in another terminal for ID stack, pair 0. The [workstation guide](../deployment/README.md) covers offline bundles. XPolicyLab is not needed for this HTTP client. Alternatively, set ROBOTWIN_ROOT to a RoboTwin tree with the ALOHA AgileX embodiment, cup 021 and camera configuration. Use a separate simulation environment with SAPIEN 3.0.0b1, Vulkan ray tracing, six, transforms3d, NumPy 1.26.4, PyYAML, Pillow and FFmpeg or OpenCV. Run the following commands in their respective terminals with the same SSD_VLA_ROOT and SSD_VLA_RUNS (defaults: data and outputs in this repository):
 
 ~~~bash
 # Policy terminal, after downloading and verifying the checkpoint
@@ -40,7 +40,7 @@ bash deploy.sh --policy-only --offline --serve --port 8988
 python simulation/comb10.py --condition paraphrase --target stack --pair 0 --calls 2 --port 8988
 ~~~
 
-Use --step 5000 in both terminals for the earlier checkpoint; both default to 10000. The step is included in output paths and checked by the server. The simulator compares physical state to the distributed reference before inference. It also checks paired first frames locally. Use a new output root after changing render hardware. It writes head.mp4, a trace, model actions and receipt.json for each completed episode. A receipt is required for scoring. The 25-step action chunk is re-observed after every 25 controls, up to 600 controls. Calls are 1, 2 or 10. The release checks cover the scenario data and source integration; full GPU rollouts on a clean workstation are not yet validated.
+Use --step 5000 in both terminals for the earlier checkpoint; both default to 10000. The step is included in output paths and checked by the server. The simulator compares physical state to the distributed reference before inference. It also checks paired first frames locally. Use a new output root after changing render hardware. It writes head.mp4, a trace, model actions and receipt.json for each completed episode. A receipt is required for scoring. The 25-step action chunk is re-observed after every 25 controls, up to 600 controls. Calls are 1, 2 or 10. The standalone package has been tested on one RTX PRO 5000 Blackwell with the step-10000 policy, ID stack pair 0, two calls. Other GPUs and drivers require local verification.
 
 ## Integration scope
 

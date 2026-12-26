@@ -1,12 +1,13 @@
 """Read the paired ID/OOD conditions and launch one native simulation episode."""
 import argparse
+import http.client
 import json
 import os
 import subprocess
 import sys
 from pathlib import Path
 
-from ssd_paths import PROJECT_DIR, RUNS, SCENES
+from ssd_paths import PROJECT_DIR, ROBOTWIN, RUNS, SCENES, check_assets
 
 PROMPTS = {
     'id': {'stack': 'Stack cup.', 'open': 'Open cabinet.'},
@@ -72,12 +73,28 @@ def main():
     out = RUNS / 'comb10' / f'step{args.step}' / args.condition / args.target / f'calls{args.calls}' / f'pair{args.pair:03d}'
     if (out / 'receipt.json').exists():
         parser.error(f'Receipt already exists at {out}; select another SSD_VLA_RUNS directory')
+    try:
+        check_assets(ROBOTWIN)
+    except ValueError as exc:
+        parser.error(str(exc))
+    conn = http.client.HTTPConnection('127.0.0.1', args.port, timeout=8)
+    try:
+        conn.request('GET', '/')
+        response = conn.getresponse()
+        if response.status != 200 or json.load(response).get('tag') != f'ssd_vla_{args.step}':
+            parser.error(f'端口 {args.port} 的服务与 step{args.step} 不匹配。')
+    except (OSError, ValueError, http.client.HTTPException) as exc:
+        parser.error(f'无法连接策略服务：{exc}。请确认第一终端显示 READY ssd_vla_{args.step} {args.port}。')
+    finally:
+        conn.close()
+    print(f'Comb10 / {row["spec"]["instruction"]} / soft{args.calls} / pair {args.pair} → {out}', flush=True)
     env = dict(os.environ, PORT=str(args.port), TAG=f'ssd_vla_{args.step}', CONDITION=args.condition,
                CALLS=str(args.calls), PYTHONPATH=os.pathsep.join([str(PROJECT_DIR), os.getenv('PYTHONPATH', '')]))
     subprocess.run([sys.executable, str(PROJECT_DIR / 'scripts/preview_stack_cup_open_cabinet_layout.py'),
                     '--held', '--episode-config', str(PROJECT_DIR / 'configs/comb10.yaml'),
                     '--episode-index', str(row['spec']['index']), '--output', str(out)], check=True, env=env)
     print((out / 'receipt.json').read_text())
+    print(f'仿真完成，视频：{out / "head.mp4"}')
 
 
 if __name__ == '__main__':

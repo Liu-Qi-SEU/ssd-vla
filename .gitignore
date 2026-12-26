@@ -12,6 +12,9 @@ dist/
 # Environments and local configuration
 .venv/
 /.venv-ssd/
+/.venv-sim/
+/comb10-linux-*.tar.gz.part
+/RoboTwin/
 /third_party/
 /wheelhouse/
 /.wheels.*/

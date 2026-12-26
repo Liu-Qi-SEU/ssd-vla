@@ -1,6 +1,6 @@
 """Paired ID and OOD evaluation on native Comb10 scenes. No expert input in policy runs."""
 from pathlib import Path
-import os, subprocess, http.client, json, hashlib, time
+import os, http.client, json, hashlib, time
 from collections import deque
 import numpy as np
 import sapien
@@ -67,8 +67,9 @@ def run(task,cameras,update_wrist,out,spec,cfg):
  if test:
   teacher=np.load(D/'test'/f"{spec['index']}.npy");start_teacher=np.load(D/"test"/f"start{spec['index']}.npy");xyz=[0,1,2,8,9,10];teacher[:,xyz]+=obs()[xyz]-start_teacher[xyz]
  else:(out/'actions.jsonl').write_text('')
- video=subprocess.Popen(['ffmpeg','-nostdin','-y','-loglevel','error','-f','rawvideo','-pix_fmt','rgb24','-s','320x240','-r','5','-i','-','-c:v','libx264','-threads','1','-pix_fmt','yuv420p','-movflags','+faststart',str(out/'head.mp4')],stdin=subprocess.PIPE)
- def frame():video.stdin.write(rgb(False)[0].tobytes())
+ from episode_video import EpisodeVideo
+ video=EpisodeVideo(out/'head.mp4')
+ def frame():video.write(rgb(False)[0])
  initial_idle=wrist[inactive].global_pose.p.copy();start=source.get_pose().p.copy();side=1 if spec['cups_left'] else -1;fingers={prefix[active]+'_link7',prefix[active]+'_link8'};cupnames={source.name,receiver.name};stats=cfg['scene'];stable=deque(maxlen=stats['stable_steps']+1);idle=0.;contact=False;fail=[0,0];drift=0.;objective=False;peak=0.;n=0;trace=[];tracking=[];success=False;previous=robot.get_qpos().copy();errors=[]
  try:
   frame()
@@ -113,6 +114,6 @@ def run(task,cameras,update_wrist,out,spec,cfg):
    if success:break
   frame()
  finally:
-  video.stdin.close();assert video.wait()==0
- subprocess.run(['ffmpeg','-v','error','-xerror','-threads','1','-i',str(out/'head.mp4'),'-f','null','-'],check=True)
+  video.close()
+ video.verify()
  write(out/'trace.json',trace);write(out/'receipt.json',dict(spec=spec,tag=tag,calls=calls,protocol=frozen['protocol'],condition=condition,scoring=frozen['scoring'],first_rgb_sha256=case['rgb_sha256'],max_steps=600,success=success,objective=objective,steps=n,peak_opening=peak,handle=contact,ik_skips=fail,mean_position_error=np.mean(tracking,axis=0).tolist(),inactive_peak=idle,init_error=err,pci=initial['pci'],images_equal=initial['images']==reference['images'],test=test))
