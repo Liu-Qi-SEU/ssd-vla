@@ -1,4 +1,4 @@
-"""Fixed workstation scenes, using the released assets and measured policy handoffs."""
+"""Workstation scenes using the released assets and measured policy handoffs."""
 import json
 from pathlib import Path
 
@@ -9,6 +9,7 @@ import yaml
 
 import catalog
 from ssd_paths import OVERLAY, ROBOTWIN, PROJECT_DIR
+from .initial import knife_root, reference
 from .success import Outcome
 
 HERE = Path(__file__).parent
@@ -76,6 +77,22 @@ def drawer(scene, root, color, initial, scale=1.):
     return unit
 
 
+def fixture(scene, name, info, kind):
+    geometry = read(HERE / 'fixtures.json')[kind]
+    b = scene.create_actor_builder()
+    b.set_physx_body_type('static')
+    for part in geometry['boxes']:
+        local = sapien.Pose(part['center'])
+        half = np.array(part['extents']) / 2
+        material = sapien.render.RenderMaterial()
+        material.set_base_color(np.array(part['color']) / 255.)
+        material.set_roughness(.72 if kind == 'shelf' else .55)
+        b.add_box_collision(pose=local, half_size=half)
+        b.add_box_visual(pose=local, half_size=half, material=material)
+    b.set_initial_pose(pose(info))
+    return b.build(name=name)
+
+
 def make_objects(scene, number, row, ref):
     objects = {}
     def standard(name, item, initial, mass=None, visual=None):
@@ -100,8 +117,18 @@ def make_objects(scene, number, row, ref):
     elif number in (2, 4):
         root = OVERLAY / 'scenes/task4/assets/cola_bottle'
         scale = read(root / 'model_data0.json')['scale']
-        objects['bottle'] = mesh(scene, 'bottle', sapien.Pose(np.array(ref['poses']['cola_bottle'])),
-                                 root / 'visual/base0.glb', [root / 'collision/base0.glb'], scale, .05)
+        if 'poses' in ref:
+            bottles = {'bottle': sapien.Pose(np.array(ref['poses']['cola_bottle']))}
+        else:
+            bottles = {}
+            for name, key in [('bottle', 'cola_bottle'), ('other_bottle', 'cola_bottle_table')]:
+                xy = row['fixed_positions'][row['position_ids'][key]]
+                z = .741 + (row['plate_surface_offset_m'] if name == 'bottle' else 0.)
+                yaw = np.deg2rad(row['yaw_degrees_by_object'][key])
+                bottles[name] = sapien.Pose([*xy, z], t.euler.euler2quat(np.pi/2, 0, yaw))
+        for name, initial in bottles.items():
+            objects[name] = mesh(scene, name, initial, root / 'visual/base0.glb',
+                                 [root / 'collision/base0.glb'], scale, .05)
         if number == 2:
             standard('plate', ref['geometry']['plate'], sapien.Pose(np.array(ref['poses']['plate'])), .05)
         else:
@@ -109,18 +136,32 @@ def make_objects(scene, number, row, ref):
             xy = row['fixed_positions'][row['position_id']]
             standard('plate', plate, sapien.Pose([*xy, .741], [.70710678, .70710678, 0, 0]))
     elif number == 3:
-        root = CUSTOM / 'task3_held_cutlery_bowl_holder/assets'
+        tool = row['target']
+        root = CUSTOM / ('task3_held_fork_object_generalization/assets' if tool == 'fork'
+                         else 'task3_held_cutlery_bowl_holder/assets')
         for name, info in ref['supports'].items():
             standard(name, ref['geometry'][name], pose(info), visual=root / (name + '_two_tone.glb'))
-        spoon = read(root / 'manifest.json')['spoon']
-        objects['spoon'] = mesh(scene, 'spoon', pose(ref['objects']['spoon']), root / 'spoon.glb',
-                                [root / Path(p).name for p in spoon['collision']], mass=spoon['mass_kg'],
-                                friction=(.8, .7, 0.), separate=True)
+        asset = read(root / 'manifest.json')[tool]
+        if tool == 'knife':
+            root = knife_root()
+        objects[tool] = mesh(scene, tool, pose(ref['objects'][tool]), root / (tool + '.glb'),
+                             [root / Path(p).name for p in asset['collision']], mass=asset['mass_kg'],
+                             friction=(.8, .7, 0.), separate=True)
     elif number in (5, 6):
         for name, info in ref['supports'].items():
-            standard(name, ref['geometry'][name], pose(info))
+            if name in ('rack', 'shelf_left', 'shelf_right'):
+                kind = 'ivory' if 'black_shelf' in ref['supports'] else 'rack' if name == 'rack' else 'shelf'
+                objects[name] = fixture(scene, name, info, kind)
+            else:
+                standard(name, ref['geometry']['shelf' if name == 'black_shelf' else name], pose(info))
         for name, info in ref['objects'].items():
-            standard(name, ref['geometry']['bowl'], pose(info), .06 if number == 5 else .01)
+            if name == 'cup':
+                root = ROBOTWIN / 'assets/objects/021_cup'
+                objects[name] = mesh(scene, name, pose(info), root / 'visual/base0.glb',
+                                     [root / 'collision/base0.glb'], read(root / 'model_data0.json')['scale'], .01)
+            else:
+                mass = .08 if row['target'] == 'plate' else .06 if number == 5 else .01
+                standard(name, ref['geometry'][row['target']], pose(info), mass)
     elif number == 7:
         root = CUSTOM / 'task7_drawer_relation/assets/pull_knob_drawer'
         for color, info in row['table_initial']['drawers'].items():
@@ -157,20 +198,42 @@ def make_objects(scene, number, row, ref):
         root = CUSTOM / 'pick_mug_bottle_prior_shift/accepted_20261207/assets'
         b.add_visual_from_file(filename=str(root / 'C01_fixed/visual.glb'))
         yaw = np.pi + 1.05 + rng.uniform(-.26,.26)
-        b.set_initial_pose(sapien.Pose([*xy,.741], t.euler.euler2quat(0,0,yaw)))
+        if 'object_poses' in row:
+            mug, bottle = (row['object_poses'][key] for key in ('mug', 'bottle'))
+            b.set_initial_pose(sapien.Pose(mug[:3], mug[3:]))
+            root = root / 'bottle'
+            objects['bottle'] = mesh(scene, 'bottle', sapien.Pose(bottle[:3], bottle[3:]),
+                                     root / 'visual/base0.glb', [root / 'collision/base0.glb'],
+                                     read(root / 'model_data0.json')['scale'], .10)
+            for shape in body(objects['bottle']).get_collision_shapes():
+                shape.set_contact_offset(.001)
+        else:
+            b.set_initial_pose(sapien.Pose([*xy,.741], t.euler.euler2quat(0,0,yaw)))
         objects['mug'] = b.build(name='mug')
         body(objects['mug']).mass = .12
     return objects
 
 
 class World:
-    def __init__(self, task):
+    def __init__(self, task, target=None, index=0):
         self.task = task
         n = self.number = int(task[-2:])
-        self.doc, self.row, self.seed, self.prompt = catalog.scene(task)
-        ref = read(HERE / 'initial.json').get(str(n), {})
-        if ref and ref['seed'] != self.seed:
-            raise ValueError('Initial state and release seeds differ')
+        self.doc, self.row, self.seed, self.prompt = catalog.scene(task, target, index)
+        ref = reference(n, self.doc, self.row, index, self.seed)
+        self.ood = target is not None
+        self.held = {}
+        if n == 1:
+            self.held = {int(info['position'][0] > 0): key for key, info in ref['objects'].items()}
+            if len(self.held) != 2:
+                raise ValueError('Expected one held object per arm')
+            self.arm = next(i for i, name in self.held.items() if name == self.row['target'])
+        else:
+            row = self.row
+            side = (row.get('required_arm') or row.get('execution_arm') or row.get('arm') or row.get('side')
+                    or row.get('expected_arm') or row.get('spec', {}).get('expected_arm'))
+            self.arm = ('left', 'right').index(side)
+            if n in (3, 5, 6):
+                self.held[self.arm] = 'source' if n == 5 else row['target']
         device = sapien.Device('cuda:0')
         self.renderer = sapien.pysapien.render.SapienRenderer(device)
         self.engine = sapien.Engine()
@@ -194,15 +257,16 @@ class World:
         loader.fix_root_link = True
         self.robot = robot = loader.load(str(EMBODIMENT/'urdf/arx5_description_isaac.urdf'))
         robot.set_root_pose(sapien.Pose([0, -.8 if n == 2 else -.65, 0], [.70710678,0,0,.70710678]))
+        high_grip = n == 1 or (n == 3 and self.ood)
         for link in robot.get_links():
             link.mass = 1.
-            if n == 1 and link.name in {'fl_link7','fl_link8','fr_link7','fr_link8'}:
+            if high_grip and link.name in {'fl_link7','fl_link8','fr_link7','fr_link8'}:
                 for shape in link.get_collision_shapes():
                     shape.set_physical_material(scene.create_physical_material(1.,.8,0.))
             if n == 9 and any(w in link.name for w in ('link7','link8','camera')):
                 for shape in link.get_collision_shapes():
                     shape.set_contact_offset(.001)
-        if n == 1:
+        if high_grip:
             robot.sleep_threshold = 0.
             robot.solver_position_iterations = 32
             robot.solver_velocity_iterations = 8
@@ -211,20 +275,25 @@ class World:
                        for p in ('fl','fr')]
         self.wrists = [joints[g[5]] for g in self.groups]
         q = robot.get_qpos()
+        # A few narrow handle grasps need a smaller initial gap to avoid
+        # sweeping a finger through the cup wall while restoring compression.
+        self.openings = ref.get('finger_start_m', [.045, .045])
         for k, group in enumerate(self.groups):
             q[group[:6]] = ref.get(('left','right')[k] + '_joints', [0]*6)
-            q[group[6:]] = .045
+            q[group[6:]] = self.openings[k]
         targets = q.copy()
         if n == 3:
             q = np.array(ref['robot']['qpos'])
-            targets = np.array(ref['robot']['joint_drive_targets'])
+            targets = np.array(ref['robot'].get('joint_drive_targets', q))
+            if 'joint_drive_targets' not in ref['robot']:
+                targets[self.groups[self.arm][6:]] = -.01
+                targets[self.groups[1-self.arm][6:]] = .045
         robot.set_qpos(q)
         for i, j in enumerate(joints):
             finger = any(i in g[6:] for g in self.groups)
-            j.set_drive_property(stiffness=3000 if n == 1 and finger else 1000, damping=200)
+            j.set_drive_property(stiffness=3000 if high_grip and finger else 1000, damping=200)
             j.set_drive_target(float(targets[i]))
         self.objects = make_objects(scene, n, self.row, ref)
-        self.held = {1:['cup','bowl'],3:['spoon'],5:['source'],6:['bowl']}.get(n, [])
         self.settle(ref)
         self.cameras = self.create_cameras()
         self.pin = robot.create_pinocchio_model()
@@ -246,11 +315,12 @@ class World:
             # Hold objects still only while restoring finger compression. Once released
             # from initialization, only gravity and physical gripper contacts hold them.
             for i in range(120):
-                for arm in range(len(self.held)):
+                for arm in self.held:
+                    start = self.openings[arm]
                     for k in self.groups[arm][6:]:
-                        self.joints[k].set_drive_target(float(.045 - .055 * min(1., (i+1)/80)))
+                        self.joints[k].set_drive_target(float(start - (start + .01) * min(1., (i+1)/80)))
                 self.tick()
-                for name in self.held:
+                for name in self.held.values():
                     obj = self.objects[name]
                     obj.set_pose(pose(ref['objects'][name]))
                     body(obj).linear_velocity = np.zeros(3)
@@ -258,7 +328,7 @@ class World:
         for _ in range(125):
             self.tick()
         self.initial_drift = {}
-        for arm, name in enumerate(self.held):
+        for arm, name in self.held.items():
             obj = self.objects[name]
             delta = float(np.linalg.norm(obj.get_pose().p - ref['objects'][name]['position']))
             contacts = {b.entity.name for c in self.scene.get_contacts() if c.points

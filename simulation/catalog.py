@@ -1,4 +1,5 @@
 """Workstation cases. Keep the server, simulation and user menu on one task identity."""
+from functools import lru_cache
 import json
 
 from ssd_paths import SCENES
@@ -23,25 +24,65 @@ def tag(task, step):
     return f'ssd_vla_{step}' if task == 'comb10' else f'ssd_vla_{task}_{step}'
 
 
-def scene(task):
-    name, _ = CASES[task]
+# CLI names are unique within each task. Keep the two matched Comb10 goals adjacent.
+OOD = {
+    'comb01': {'cup_bowl': 'ood_c1_cup_bowl_to_bowl', 'cup_plate': 'ood_c1_cup_plate_to_plate',
+               'bowl_plate': 'ood_c1_bowl_plate_to_plate'},
+    'comb02': {'drinking': 'ood_c2_drinking'},
+    'comb03': {'exclude_blue': 'ood_c3_back3_exclude_blue', 'fork': 'ood_c3_fork_fork_holder'},
+    'comb04': {'on_plate': 'ood_c4_bottle_on_plate'},
+    'comb05': {'right_plate': 'ood_c5_ood_plate_right'},
+    'comb06': {'bowl_tray': 'ood_c6_ood_bowl_to_food_tray', 'plate_tray': 'ood_c6_same_ood_plate_to_food_tray',
+               'cup_rack': 'ood_c6_rack_ood_cup_to_rack', 'bowl_rack': 'ood_c6_rack_ood_bowl_to_rack',
+               'left_shelf': 'ood_c6_spatial_plate_to_left_shelf', 'right_shelf': 'ood_c6_spatial_plate_to_right_shelf',
+               'ivory_rack': 'ood_c6_interference_plate_to_ivory_rack'},
+    'comb07': {'position': 'ood_c7_side_ood'},
+    'comb08': {'disposal': 'ood_c8_bin'},
+    'comb09': {'mug_handle': 'ood_c9_opposite_function'},
+    'comb10': {'stack': 'ood_c10_paraphrase_stack', 'open': 'ood_c10_paraphrase_open'},
+}
+
+
+def budget(task):
+    return 100 if task == 'comb10' else 25
+
+
+@lru_cache(maxsize=None)
+def definition(task, target=None):
+    name = CASES[task][0] if target is None else OOD[task][target]
     doc = json.loads((SCENES / task / (name + '.json')).read_text())
-    if (doc['name'] != name or doc['comb'] != int(task[-2:]) or doc['split'] != 'ID'
+    if (doc['name'] != name or doc['comb'] != int(task[-2:]) or doc['split'] != ('ID' if target is None else 'OOD')
             or doc['action_chunk'] != 25 or doc['execution_horizon'] != 25):
         raise ValueError(f'Unexpected scene definition: {name}')
-    row = doc['cases'][0]
+    if target is not None:
+        entries = json.loads((SCENES / 'tasks.json').read_text())['conditions']
+        entry, = [e for e in entries if e['name'] == name]
+        if (entry['file'] != f'{task}/{name}.json' or any(doc[k] != v for k, v in entry.items())
+                or len(doc['cases']) != entry['case_count'] or entry['case_count'] < budget(task)):
+            raise ValueError(f'Invalid OOD index for {name}')
+    return doc
+
+
+def scene(task, target=None, index=0):
+    doc = definition(task, target)
+    if index not in range(1 if target is None else budget(task)):
+        raise ValueError(f'Invalid scene index for {task}: {index}')
+    row = doc['cases'][index]
     source = row['spec'] if task == 'comb10' else row
-    return doc, row, source.get('seed', source.get('seed_base')), source.get('prompt', source.get('instruction'))
+    seed = source.get('seed', source.get('seed_base'))
+    prompt = source.get('prompt', source.get('instruction'))
+    if not isinstance(seed, int) or not prompt:
+        raise ValueError(f'Invalid scene identity for {task}')
+    return doc, row, seed, prompt
 
 
-def allowed(task):
+def allowed(task, targets=()):
     if task == 'comb10':
         from comb10 import allowed_requests
         return allowed_requests()
-    _, _, seed, prompt = scene(task)
-    if not isinstance(seed, int) or not prompt:
-        raise ValueError(f'Invalid scene identity for {task}')
-    return {(seed, prompt)}
+    if not targets:
+        return {scene(task)[2:]}
+    return {scene(task, target, i)[2:] for target in targets for i in range(budget(task))}
 
 
 def image_shapes(task):

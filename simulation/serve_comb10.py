@@ -18,6 +18,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--port', type=int, default=8988)
 parser.add_argument('--step', type=int, choices=[5000, 10000], default=10000)
 parser.add_argument('--task', choices=catalog.CASES, default='comb10')
+parser.add_argument('--ood-target', action='append', default=[])
 args = parser.parse_args()
 if args.step == 5000 and args.task not in ('comb08', 'comb10'):
     parser.error('step5000 只发布 Comb08 和 Comb10')
@@ -32,7 +33,7 @@ fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 # Comb01 also stores twelve component datasets. Use the aggregate training
 # key recorded by the action codec, just as in the original evaluation.
 key = json.loads((cp / 'soft_feedback.json').read_text())['method']['dataset_name']
-allowed = catalog.allowed(args.task)
+allowed = catalog.allowed(args.task, args.ood_target)
 import numpy as np
 sys.path[:0] = [str(ROBOTWIN), str(PROJECT_DIR.parent / 'src')]
 from policy.model import Model

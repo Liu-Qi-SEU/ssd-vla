@@ -18,7 +18,7 @@ See [the evaluation scope](docs/evaluation_scope.md) for the 17 OOD reporting gr
 After [installing the policy and shared simulator](deployment/README.md), stop any manually started policy and use one terminal in the repository root. The launcher checks local files, loads one policy at a time and releases the GPU when it finishes that policy's episodes. [中文使用指南与十个任务对照表](deployment/WORKSTATION.md)
 
 ~~~bash
-./deploy.sh list                       # Show the ten ID scenes
+./deploy.sh list                       # Show the ten ID scenes and OOD selectors
 ./deploy.sh run                        # Choose interactively
 ./deploy.sh run --task comb05          # Run a single policy
 ./deploy.sh run --all                  # Run all ten sequentially
@@ -36,21 +36,26 @@ For example, run Comb05 with 10 refinement passes per prediction, execute the fi
 | --- | --- | --- |
 | `-c`, `--calls`, `--inference-steps` | Model forward passes per prediction (1–250) | 2 |
 | `-e`, `--exec-steps` | Controls to execute from each 25-step prediction (1–25) | 25 |
-| `-m`, `--max-steps` | Maximum controls per episode (positive integer) | 1,000 for Comb01, 02 and 04, otherwise 600 |
+| `-m`, `--max-steps` | Maximum controls per episode (positive integer) | 1,000 for Comb01, 02 and 04, 800 for Comb03 OOD, otherwise 600 |
 | `--step` | Checkpoint training step | 10000, also 5000 for Comb08 and Comb10 |
 | `--port` | Local policy port | 8988 |
 
 The same options work with the menu and `--all`. All ten tasks stop as soon as their success criteria are met, even partway through a prediction. Otherwise they run until the control limit. Open `outputs/workstation/<timestamp>/README.md` for each outcome and video. By default each model runs one fixed ID scene.
 
-### Comb10 OOD evaluation
+### OOD evaluation for all ten models
+
+**Before running all conditions**, place the separate `comb03-knife.tar.gz` next to `deploy.sh` or provide the nine verified knife files in the scene overlay. Only Comb03 `exclude_blue` requires them. See [asset setup](simulation/workstation/README.md) and the [full condition table](deployment/WORKSTATION.md#批量测试-ood).
 
 ~~~bash
+./deploy.sh run --all --ood -n 25 -c 2       # 20 conditions × 25 episodes = 500
+./deploy.sh run -t 6 --ood -n 25             # All seven Comb06 conditions = 175
+./deploy.sh run -t 6 --ood left_shelf -n 25  # Only the left shelf = 25
 ./deploy.sh run -t 10 --ood stack -n 25       # 25 cup-stacking episodes
 ./deploy.sh run -t 10 --ood open -n 25        # 25 cabinet-opening episodes
 ./deploy.sh run -t 10 --ood both -n 25 -c 2   # 25 pairs, 50 episodes
 ~~~
 
-Choose one command. `-n` / `--episodes` selects the first 1–100 scenes **per instruction** (default 1). The policy stays loaded while the simulator runs each episode in sequence. The report lists each video and receipt and scores the two instructions separately using completed episodes. A new invocation starts at pair 0 in a new directory. Comb01–09 currently support fixed ID demonstrations only on the workstation. See [evaluation scope](docs/evaluation_scope.md) for the checkpoint and inference settings used in the reference comparison.
+Choose one command. `--ood` and `--ood all` select every released OOD condition for the selected models. `-n` / `--episodes` sets the number of cases **per condition** (default 1, up to 25 for Comb01–09 or 100 for Comb10 alone). Each invocation starts at index 0 in a new directory. The launcher loads each policy once, runs its cases sequentially and lists the videos and receipts in the report. Each condition has its own success rate based on completed episodes. Comb05 reports right-side selection and strict stacking separately. The workstation uses local inverse kinematics for Comb01–09. See [evaluation scope](docs/evaluation_scope.md) before comparing these results with native benchmarks.
 
 ## Install the Comb10 policy
 
