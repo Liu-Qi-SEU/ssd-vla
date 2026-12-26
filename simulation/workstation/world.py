@@ -130,8 +130,9 @@ def make_objects(scene, number, row, ref):
             objects[name] = mesh(scene, name, initial, root / 'visual/base0.glb',
                                  [root / 'collision/base0.glb'], scale, .05)
         if number == 2:
-            standard('plate', ref['geometry']['plate'], sapien.Pose(np.array(ref['poses']['plate'])), .05)
-        else:
+            mass = .08 if row['target'] == 'plate' else .05
+            standard('plate', ref['geometry']['plate'], sapien.Pose(np.array(ref['poses']['plate'])), mass)
+        elif row.get('plate_present', True):
             plate = read(HERE / 'initial.json')['2']['geometry']['plate']
             xy = row['fixed_positions'][row['position_id']]
             standard('plate', plate, sapien.Pose([*xy, .741], [.70710678, .70710678, 0, 0]))
@@ -184,7 +185,22 @@ def make_objects(scene, number, row, ref):
         objects['drawer'] = drawer(scene, root / 'drawer', 'red', initial['drawer'], initial['drawer']['scale'])
     elif number == 9:
         rng = np.random.RandomState(row['seed'])
-        xy = [-.20 + rng.uniform(-.003,.003), -.10 + rng.uniform(-.003,.003)]
+        left = row.get('side') == 'left'
+        xy = [(-.20 if left else .20) + rng.uniform(-.003,.003), -.10 + rng.uniform(-.003,.003)]
+        root = CUSTOM / 'pick_mug_bottle_prior_shift/accepted_20261207/assets'
+        if 'object_poses' in row or row.get('kind') == 'bottle':
+            if 'object_poses' in row:
+                xyzq = row['object_poses']['bottle']
+                bottle = sapien.Pose(xyzq[:3], xyzq[3:])
+            else:
+                bottle = sapien.Pose([*xy, .741], t.euler.euler2quat(np.pi/2, 0, 0))
+            base = root / 'bottle'
+            objects['bottle'] = mesh(scene, 'bottle', bottle, base / 'visual/base0.glb', [base / 'collision/base0.glb'],
+                                     read(base / 'model_data0.json')['scale'], .10)
+            for shape in body(objects['bottle']).get_collision_shapes():
+                shape.set_contact_offset(.001)
+            if row.get('kind') == 'bottle':
+                return objects
         # Same compound collision model as single_object_task.py.
         b = scene.create_actor_builder()
         material = scene.create_physical_material(1., .9, 0)
@@ -195,18 +211,11 @@ def make_objects(scene, number, row, ref):
         for a in np.linspace(-2.4, 2.4, 20):
             b.add_box_collision(half_size=[.006,.007,.0075], material=material,
                 pose=sapien.Pose([.064+.029*np.cos(a), 0, .0486+.032*np.sin(a)], t.euler.euler2quat(0,-a,0)))
-        root = CUSTOM / 'pick_mug_bottle_prior_shift/accepted_20261207/assets'
         b.add_visual_from_file(filename=str(root / 'C01_fixed/visual.glb'))
-        yaw = np.pi + 1.05 + rng.uniform(-.26,.26)
+        yaw = (np.pi + 1.05 if left else -1.05) + rng.uniform(-.26,.26)
         if 'object_poses' in row:
-            mug, bottle = (row['object_poses'][key] for key in ('mug', 'bottle'))
+            mug = row['object_poses']['mug']
             b.set_initial_pose(sapien.Pose(mug[:3], mug[3:]))
-            root = root / 'bottle'
-            objects['bottle'] = mesh(scene, 'bottle', sapien.Pose(bottle[:3], bottle[3:]),
-                                     root / 'visual/base0.glb', [root / 'collision/base0.glb'],
-                                     read(root / 'model_data0.json')['scale'], .10)
-            for shape in body(objects['bottle']).get_collision_shapes():
-                shape.set_contact_offset(.001)
         else:
             b.set_initial_pose(sapien.Pose([*xy,.741], t.euler.euler2quat(0,0,yaw)))
         objects['mug'] = b.build(name='mug')
@@ -215,12 +224,12 @@ def make_objects(scene, number, row, ref):
 
 
 class World:
-    def __init__(self, task, target=None, index=0):
+    def __init__(self, task, target=None, index=0, split='OOD'):
         self.task = task
         n = self.number = int(task[-2:])
-        self.doc, self.row, self.seed, self.prompt = catalog.scene(task, target, index)
+        self.doc, self.row, self.seed, self.prompt = catalog.scene(task, target, index, split)
         ref = reference(n, self.doc, self.row, index, self.seed)
-        self.ood = target is not None
+        self.ood = self.doc['split'] == 'OOD'
         self.held = {}
         if n == 1:
             self.held = {int(info['position'][0] > 0): key for key, info in ref['objects'].items()}
@@ -257,7 +266,7 @@ class World:
         loader.fix_root_link = True
         self.robot = robot = loader.load(str(EMBODIMENT/'urdf/arx5_description_isaac.urdf'))
         robot.set_root_pose(sapien.Pose([0, -.8 if n == 2 else -.65, 0], [.70710678,0,0,.70710678]))
-        high_grip = n == 1 or (n == 3 and self.ood)
+        high_grip = n in (1, 3)
         for link in robot.get_links():
             link.mass = 1.
             if high_grip and link.name in {'fl_link7','fl_link8','fr_link7','fr_link8'}:
@@ -291,7 +300,10 @@ class World:
         robot.set_qpos(q)
         for i, j in enumerate(joints):
             finger = any(i in g[6:] for g in self.groups)
-            j.set_drive_property(stiffness=3000 if high_grip and finger else 1000, damping=200)
+            if n == 2 and self.row['target'] == 'plate' and i in self.groups[self.arm][6:]:
+                j.set_drive_property(stiffness=5000, damping=450, force_limit=250)
+            else:
+                j.set_drive_property(stiffness=3000 if high_grip and finger else 1000, damping=200)
             j.set_drive_target(float(targets[i]))
         self.objects = make_objects(scene, n, self.row, ref)
         self.settle(ref)
@@ -311,20 +323,21 @@ class World:
         self.scene.step()
 
     def settle(self, ref):
-        if self.number in (1,5,6):
-            # Hold objects still only while restoring finger compression. Once released
-            # from initialization, only gravity and physical gripper contacts hold them.
-            for i in range(120):
+        # Restore finger compression before the free-grasp check. Comb03 already has
+        # measured drive targets, so only its explicitly marked spoon needs settling.
+        ramp = self.number in (1, 5, 6)
+        for i in range(120 if ramp else ref.get('compression_steps', 0)):
+            if ramp:
                 for arm in self.held:
                     start = self.openings[arm]
                     for k in self.groups[arm][6:]:
                         self.joints[k].set_drive_target(float(start - (start + .01) * min(1., (i+1)/80)))
-                self.tick()
-                for name in self.held.values():
-                    obj = self.objects[name]
-                    obj.set_pose(pose(ref['objects'][name]))
-                    body(obj).linear_velocity = np.zeros(3)
-                    body(obj).angular_velocity = np.zeros(3)
+            self.tick()
+            for name in self.held.values():
+                obj = self.objects[name]
+                obj.set_pose(pose(ref['objects'][name]))
+                body(obj).linear_velocity = np.zeros(3)
+                body(obj).angular_velocity = np.zeros(3)
         for _ in range(125):
             self.tick()
         self.initial_drift = {}

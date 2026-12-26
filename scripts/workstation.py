@@ -1,4 +1,4 @@
-"""Run fixed ID demos or batched OOD episodes with one policy at a time."""
+"""Run fixed demos or batched ID and OOD episodes with one policy at a time."""
 import argparse
 from contextlib import contextmanager
 from datetime import datetime
@@ -92,7 +92,7 @@ def show_progress(proc, path):
 def policy(task, folder, args):
     step, calls, port = args.step, args.calls, args.port
     targets = args.conditions.get(task, ())
-    limits = {catalog.definition(task, target)['max_control_steps'] for target in targets or (None,)}
+    limits = {catalog.definition(task, target, args.split)['max_control_steps'] for target in targets or (None,)}
     default_limit, = limits
     limit = args.max_steps or default_limit
     check_port(port)
@@ -105,7 +105,7 @@ def policy(task, folder, args):
     params = ['--task',task,'--step',str(step),'--port',str(port)]
     service = [sys.executable,'simulation/serve_comb10.py',*params]
     for target in targets:
-        service.extend(['--ood-target', target])
+        service.extend([f'--{args.split.lower()}-target', target])
     if args.prompts:
         service.append('--custom-prompts')
     sim = ['bash','sim.sh','--offline',*params,'--calls',str(calls),
@@ -128,10 +128,11 @@ def episode(task, folder, args, session, *, target=None, pair=None, prompt_id=No
         folder.mkdir(exist_ok=True)
     sim_log = folder / f'{task}-sim.log'
     if target is not None:
+        kind = 'id' if args.split == 'ID' else 'paraphrase'
         if task == 'comb10':
-            sim = [*sim, '--condition', 'paraphrase', '--target', target, '--pair', str(pair)]
+            sim = [*sim, '--condition', kind, '--target', target, '--pair', str(pair)]
         else:
-            sim = [*sim, '--ood-target', target, '--index', str(pair)]
+            sim = [*sim, f'--{args.split.lower()}-target', target, '--index', str(pair)]
         sim_log = folder / f'{task}-{target}-{pair:03d}-sim.log'
     with child(sim,env,subprocess.PIPE) as sim_proc:
         show_progress(sim_proc,sim_log)
@@ -140,26 +141,27 @@ def episode(task, folder, args, session, *, target=None, pair=None, prompt_id=No
     if target is None:
         receipt, = (folder/task).rglob('receipt.json')
     elif task == 'comb10':
-        receipt = (folder / task / f'step{step}' / 'paraphrase' / target
+        receipt = (folder / task / f'step{step}' / kind / target
                    / run_label(args, comb10.DEFAULT_LIMIT) / f'pair{pair:03d}' / 'receipt.json')
     else:
-        doc, _, seed, prompt = catalog.scene(task, target, pair)
-        receipt = (folder / task / f'step{step}' / 'ood' / target
+        doc, _, seed, prompt = catalog.scene(task, target, pair, args.split)
+        receipt = (folder / task / f'step{step}' / args.split.lower() / target
                    / run_label(args, doc['max_control_steps']) / f'case{pair:03d}' / 'receipt.json')
     record = json.loads(receipt.read_text())
     if target is not None:
         if task == 'comb10':
-            expected = dict(condition='paraphrase', spec=comb10.episode('paraphrase', target, pair)['spec'])
+            expected = dict(condition=kind, spec=comb10.episode(kind, target, pair)['spec'])
             prompt = expected['spec']['instruction']
             if instruction:
                 expected['spec'] = dict(expected['spec'], instruction=instruction.text)
         else:
             expected = dict(task=task, condition=doc['name'], seed=seed, prompt=prompt, index=pair,
-                            split='OOD', ood_target=target, success_criterion=doc['success_criterion'] if args.scored else None)
+                            split=args.split, success_criterion=doc['success_criterion'] if args.scored else None)
+            expected[args.split.lower() + '_target'] = target
         if instruction:
             expected.update(instruction.metadata(prompt))
         if any(k not in record or record[k] != v for k, v in expected.items()):
-            raise RuntimeError(f'OOD 指令或场景编号与请求不符，查看 {receipt}')
+            raise RuntimeError(f'{args.split} 指令或场景编号与请求不符，查看 {receipt}')
     video = receipt.with_name('head.mp4')
     valid_result = (type(record.get('success')) is bool if args.scored
                     else 'success' in record and record['success'] is None and record['steps'] == limit)
@@ -175,16 +177,16 @@ def episode(task, folder, args, session, *, target=None, pair=None, prompt_id=No
     return video, record
 
 
-def validate_ood(args):
+def validate_batch(args):
     """Check every selected identity and external asset before loading the first model."""
     from workstation.initial import reference
     for task, targets in args.conditions.items():
         for target in targets:
             seen = set()
             for i in args.indices[task]:
-                doc, row, seed, _ = catalog.scene(task, target, i)
+                doc, row, seed, _ = catalog.scene(task, target, i, args.split)
                 if task == 'comb10':
-                    comb10.validate(row, 'paraphrase', target, i)
+                    comb10.validate(row, 'id' if args.split == 'ID' else 'paraphrase', target, i)
                 else:
                     reference(doc['comb'], doc, row, i, seed)
                 if seed in seen:
@@ -213,10 +215,10 @@ def describe(args):
 
 def preview(args):
     total, details = describe(args)
-    print(f'预览 OOD · step{args.step} · 共 {total} 场 · {details}')
+    print(f'预览 {args.split} · step{args.step} · 共 {total} 场 · {details}')
     for task in args.conditions:
         for target, index, number in trials(args, task):
-            _, _, seed, original = catalog.scene(task, target, index)
+            _, _, seed, original = catalog.scene(task, target, index, args.split)
             print(f'{task} · {target} · 场景 {index} · 种子 {seed} · 原指令 {original}')
             if number:
                 print(f'  → P{number:02d}  {args.prompts[number - 1]}')
@@ -227,27 +229,27 @@ def markdown_text(text):
     return ''.join(f'&#{ord(c)};' if c in r'\|<>&*_~[]!`' else c for c in text)
 
 
-def run_ood(folder, args):
+def run_batch(folder, args):
     total, details = describe(args)
     index = folder / 'README.md'
-    plan = dict(conditions=args.conditions, indices=args.indices, seed=args.seed,
+    plan = dict(split=args.split, conditions=args.conditions, indices=args.indices, seed=args.seed,
                 prompts=args.prompts, scored=args.scored, episodes=args.episodes, total=total,
                 step=args.step, calls=args.calls, execution_horizon=args.execution_horizon, max_steps=args.max_steps)
     (folder / 'plan.json').write_text(json.dumps(plan, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-    print(f'OOD  |  共 {total} 场  |  {details}  |  结果 {index}', flush=True)
+    print(f'{args.split}  |  共 {total} 场  |  {details}  |  结果 {index}', flush=True)
     scores = {(task, key, pid): [] for task, keys in args.conditions.items() for key in keys for pid in prompt_ids(args)}
-    choices = {pid: [] for pid in prompt_ids(args)}
+    choices = {(target, pid): [] for target in args.conditions.get('comb05', ()) for pid in prompt_ids(args)}
     number = 0
     with index.open('w', encoding='utf-8') as report:
         category = '自定义指令' if args.prompts else '预设指令'
-        print(f'# SSD-VLA OOD · {category} · step{args.step} · soft{args.calls} · 共 {total} 场\n', file=report)
+        print(f'# SSD-VLA {args.split} · {category} · step{args.step} · soft{args.calls} · 共 {total} 场\n', file=report)
         print(f'{details} · [运行计划](plan.json)\n', file=report)
         limit = f'上限为 {args.max_steps} 步' if args.max_steps else '上限按场景配置'
         print(f'每次预测执行至多 {args.execution_horizon} 步，每场{limit}。', file=report)
         if args.scored:
             print('成功率仅统计通过校验的已完成场次。', file=report)
             if 'comb05' in args.conditions:
-                print('Comb05 另列选对盘子的比例。', file=report)
+                print('Comb05 另列选对目标容器的比例。', file=report)
         if args.prompts:
             print('自定义文字不改变场景的原始目标。请结合视频核对行为。\n', file=report)
             for pid, text in enumerate(args.prompts, 1):
@@ -271,7 +273,7 @@ def run_ood(folder, args):
                             status = '成功' if record['success'] else '失败'
                             if task == 'comb05':
                                 choice = record['outcome']['selection']
-                                choices[pid].append(choice['correct'])
+                                choices[target, pid].append(choice['correct'])
                                 status += ' · ' + {'correct': '选对', 'wrong': '选错', 'unselected': '未选择'}[choice['status']]
                         results.append(record['success'])
                         path = video.relative_to(folder)
@@ -293,8 +295,8 @@ def run_ood(folder, args):
                 if args.scored:
                     score = f'{sum(results)}/{count}（{sum(results)/count:.1%}）' if count else '暂无有效结果'
                     summary += f' · 成功 {score}'
-                    if task == 'comb05' and choices[pid]:
-                        correct = sum(choices[pid])
+                    if task == 'comb05' and choices[target, pid]:
+                        correct = sum(choices[target, pid])
                         summary += f' · 选对 {correct}/{count}（{correct/count:.1%}）'
                 else:
                     summary += ' · 未评分'
@@ -305,9 +307,9 @@ def run_ood(folder, args):
 
 def list_tasks():
     print('SSD-VLA  |  工作站闭环仿真\n')
-    print('编号  任务      默认 ID 场景  |  可选 OOD 条件')
+    print('编号  任务      默认 ID 场景  |  --id 条件  |  --ood 条件')
     for i, (task, (_, label)) in enumerate(catalog.CASES.items(), 1):
-        print(f'{i:>3}   {task}    {label}  |  {", ".join(catalog.OOD[task])}')
+        print(f'{i:>3}   {task}    {label}  |  {", ".join(catalog.ID[task])}  |  {", ".join(catalog.OOD[task])}')
     print()
 
 
@@ -357,13 +359,15 @@ def scene_indices(task, args):
 def parse_args(argv):
     parser = argparse.ArgumentParser(prog='./deploy.sh', description='SSD-VLA 工作站闭环仿真')
     commands = parser.add_subparsers(dest='command', required=True)
-    commands.add_parser('list', help='查看默认 ID 场景和 OOD 条件')
-    run = commands.add_parser('run', description='单卡离线运行。默认演示固定 ID 场景，--ood 测试所选模型的全部 OOD 条件。',
+    commands.add_parser('list', help='查看默认演示、ID 和 OOD 条件')
+    run = commands.add_parser('run', description='单卡离线运行。默认演示固定 ID 场景，用 --id 或 --ood 批量评测。',
                               help='运行所选模型', formatter_class=argparse.RawDescriptionHelpFormatter,
                               epilog="""示例
   ./deploy.sh run --task comb05
   ./deploy.sh run --model 10 --ood open -p "Please open the cabinet." -n 3
   ./deploy.sh run -t 6 --ood left_shelf --prompt-file prompts.txt --seed 42 -n 5 --score-scene
+  ./deploy.sh run --all --id -n 25 -c 2
+  ./deploy.sh run -t 3 --id knife_to_bowl --index 0
   ./deploy.sh run --all --ood -n 25 -c 2
   ./deploy.sh run -t 6 --ood all -n 25
   ./deploy.sh run -t 10 --ood stack -n 25
@@ -373,18 +377,20 @@ def parse_args(argv):
     task = run.add_mutually_exclusive_group()
     task.add_argument('-t', '--task', '--model', metavar='ID', default='menu', help='comb01–comb10 或 1–10，省略时打开菜单')
     task.add_argument('--all', action='store_true', help='依次运行十个任务')
-    run.add_argument('--ood', nargs='?', const='all', metavar='CONDITION',
-                     help='全部 OOD 条件，或指定一个条件名（用 ./deploy.sh list 查看）')
-    run.add_argument('-n', '--episodes', type=int, metavar='N', help='每个 OOD 条件测试 1–25 场，Comb10 可至 100，默认 1')
+    split = run.add_mutually_exclusive_group()
+    for flag in ('id', 'ood'):
+        split.add_argument('--' + flag, nargs='?', const='all', metavar='CONDITION',
+                           help=f'全部 {flag.upper()} 条件，或指定一个条件名（用 ./deploy.sh list 查看）')
+    run.add_argument('-n', '--episodes', type=int, metavar='N', help='每个 ID 或 OOD 条件测试 1–25 场，Comb10 可至 100，默认 1')
     prompts = run.add_mutually_exclusive_group()
     prompts.add_argument('-p', '--prompt', action='append', nargs='?', metavar='TEXT',
                          help='自定义 OOD 指令，可重复。只写 -p 则在终端输入。默认随机抽场景，只录像不评分')
     prompts.add_argument('--prompt-file', type=Path, metavar='FILE', help='UTF-8 文本，每个非空行一条指令')
     run.add_argument('--score-scene', action='store_true', help='自定义指令沿用所选场景的目标打分，达标即停')
     cases = run.add_mutually_exclusive_group()
-    cases.add_argument('--seed', type=int, metavar='S', help='指定 OOD 抽样种子，同一条件内无放回抽样')
-    cases.add_argument('--index', type=int, metavar='I', help='指定一个 OOD 场景编号，从 0 开始，需 -n 1')
-    run.add_argument('--dry-run', action='store_true', help='校验 OOD 初态和所需餐刀文件，预览场次和指令，不加载模型或启动仿真')
+    cases.add_argument('--seed', type=int, metavar='S', help='指定抽样种子，同一条件内无放回抽样')
+    cases.add_argument('--index', type=int, metavar='I', help='指定一个场景编号，从 0 开始，需 -n 1')
+    run.add_argument('--dry-run', action='store_true', help='校验 ID 或 OOD 初态和所需餐刀文件，预览场次和指令，不加载模型或启动仿真')
     add_rollout_options(run)
     run.add_argument('--step', type=int, choices=(5000,10000), default=10000,
                      help='训练权重步数，默认 10000，仅 Comb08 和 Comb10 提供 5000')
@@ -394,30 +400,34 @@ def parse_args(argv):
     if args.command == 'run':
         if not 1 <= args.port <= 65535:
             run.error('端口应在 1–65535 之间。')
-        if not args.ood and (args.episodes is not None or args.prompt or args.prompt_file or args.score_scene
-                             or args.seed is not None or args.index is not None or args.dry_run):
-            run.error('请先选择 OOD 场景，例如 -t 10 --ood open -p "Open the cabinet."。')
+        args.split = 'ID' if args.id is not None else 'OOD' if args.ood is not None else None
+        if args.split is None and (args.episodes is not None or args.seed is not None
+                                   or args.index is not None or args.dry_run):
+            run.error('批量评测请指定 --id 或 --ood，例如 --all --id -n 25。')
+        if args.split != 'OOD' and (args.prompt or args.prompt_file or args.score_scene):
+            run.error('自定义指令仅用于 --ood。ID 评测使用发布时的原指令。')
         if args.score_scene and not (args.prompt or args.prompt_file):
             run.error('预设指令默认按场景评分。--score-scene 仅用于 -p 或 --prompt-file。')
         if args.episodes is None:
             args.episodes = 1
         if not 1 <= args.episodes <= 100:
-            run.error('每条 OOD 指令支持 1–100 场。')
+            run.error('每个条件支持 1–100 场。')
         args.tasks = selection('all' if args.all else args.task)
         args.conditions = {}
         if args.index is not None and args.episodes != 1:
             run.error('--index 指定单个场景，请省略 -n 或使用 -n 1。')
-        if args.ood is not None:
+        if args.split:
+            groups, selected = (catalog.ID, args.id) if args.split == 'ID' else (catalog.OOD, args.ood)
             for name in args.tasks:
-                available = catalog.OOD[name]
-                if args.ood == 'all' or (name == 'comb10' and args.ood == 'both'):
+                available = groups[name]
+                if selected == 'all' or (name == 'comb10' and selected == 'both'):
                     args.conditions[name] = tuple(available)
-                elif args.ood in available:
-                    args.conditions[name] = (args.ood,)
+                elif selected in available:
+                    args.conditions[name] = (selected,)
                 else:
-                    run.error(f'{name} 可选 --ood all 或 {", ".join(available)}。')
+                    run.error(f'{name} 可选 --{args.split.lower()} all 或 {", ".join(available)}。')
                 if args.episodes > catalog.budget(name):
-                    run.error(f'{name} 每个 OOD 条件最多 {catalog.budget(name)} 场。')
+                    run.error(f'{name} 每个 {args.split} 条件最多 {catalog.budget(name)} 场。')
                 if args.index is not None and args.index not in range(catalog.budget(name)):
                     run.error(f'{name} 的场景编号范围为 0–{catalog.budget(name)-1}。')
         if args.step == 5000 and not set(args.tasks) <= {'comb08','comb10'}:
@@ -439,6 +449,7 @@ def main():
         list_tasks()
         print('运行示例  ./deploy.sh run --task comb05')
         print('自定指令  ./deploy.sh run -t 10 --ood open -p "Open the cabinet." -n 3')
+        print('全部 ID   ./deploy.sh run --all --id -n 25')
         print('全部 OOD  ./deploy.sh run --all --ood -n 25')
         print('参数说明  ./deploy.sh run --help')
         return 0
@@ -446,9 +457,10 @@ def main():
     if not tasks:
         return 0
     if args.dry_run:
-        validate_ood(args)
-        if 'exclude_blue' in args.conditions.get('comb03', ()):
-            print('Comb03 exclude_blue 餐刀文件校验通过（9/9）。')
+        validate_batch(args)
+        for target in args.conditions.get('comb03', ()):
+            if target in ('exclude_blue', 'knife_to_bowl'):
+                print(f'Comb03 {target} 餐刀文件校验通过（9/9）。')
         preview(args)
         return 0
     if not (ROOT / '.venv-ssd/bin/python').exists():
@@ -467,8 +479,8 @@ def main():
         folder = base / datetime.now().strftime('%Y%m%d-%H%M%S-%f')
         folder.mkdir()
         print(f'SSD-VLA  |  单卡闭环仿真  |  共 {len(tasks)} 个任务\n输出目录  {folder}\n',flush=True)
-        if args.ood:
-            validate_ood(args)
+        if args.split:
+            validate_batch(args)
         check = [sys.executable, 'scripts/deploy.py', '--offline','--policy-only','--check',
                  '--task', 'all' if len(tasks)>1 else tasks[0], '--step',str(args.step)]
         print('正在校验基座、权重、场景和运行环境…',flush=True)
@@ -480,8 +492,8 @@ def main():
             print('\n'.join(check_log.read_text(errors='replace').splitlines()[-5:]), file=sys.stderr)
             raise RuntimeError(f'预检失败，完整日志见 {check_log}')
         print('预检通过。', flush=True)
-        if args.ood:
-            run_ood(folder, args)
+        if args.split:
+            run_batch(folder, args)
             return 0
         index = folder/'README.md'
         index.write_text(f'# SSD-VLA · step{args.step} · 每次预测推理 {args.calls} 轮，执行前 {args.execution_horizon} 步\n\n'

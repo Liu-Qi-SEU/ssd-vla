@@ -1,6 +1,6 @@
 # SSD-VLA
 
-**单卡工作站** · [中文操作手册](deployment/WORKSTATION.md) · [输入自己的指令](deployment/WORKSTATION.md#自定义指令) · [十个模型和场景表](deployment/WORKSTATION.md#ood-场景表) · [首次安装](deployment/README.md)
+**单卡工作站** · [中文操作手册](deployment/WORKSTATION.md) · [输入自己的指令](deployment/WORKSTATION.md#自定义指令) · [批量测试 ID](deployment/WORKSTATION.md#批量测试-id) · [OOD 场景表](deployment/WORKSTATION.md#ood-场景表) · [首次安装](deployment/README.md)
 
 SSD-VLA learns continuous dual-arm robot control using distributions over a vision-language model's native tokens. This repository contains the algorithm, training configurations and the simulation task implementations for Comb01–Comb10.
 
@@ -20,7 +20,7 @@ See [the evaluation scope](docs/evaluation_scope.md) for the 17 OOD reporting gr
 After [installing the policy and shared simulator](deployment/README.md), stop any manually started policy and use one terminal in the repository root. The launcher checks local files, loads one policy at a time and releases the GPU when it finishes that policy's episodes.
 
 ~~~bash
-./deploy.sh list                       # Show the ten ID scenes and OOD selectors
+./deploy.sh list                       # List demos, ID conditions and OOD conditions
 ./deploy.sh run                        # Choose interactively
 ./deploy.sh run --task comb05          # Run a single policy
 ./deploy.sh run --all                  # Run all ten sequentially
@@ -64,6 +64,18 @@ For example, run Comb05 with 10 refinement passes per prediction, execute the fi
 | `--port` | Local policy port | 8988 |
 
 The same options work with the menu and `--all`. Scored episodes stop on success even partway through a prediction. Otherwise they run until the control limit. Open `outputs/workstation/<timestamp>/README.md` for each outcome and video. By default each model runs one fixed ID scene.
+
+### ID evaluation for all ten models
+
+Use `--id` for the 22 released ID conditions. Each condition uses its original instruction and success criterion. `-n` counts episodes **per condition**. Choose one command below. Add `--dry-run` to check the selected cases and display their prompts without starting a policy.
+
+~~~bash
+./deploy.sh run --all --id -n 25 -c 2             # 22 conditions × 25 episodes = 550
+./deploy.sh run -t 3 --id -n 25                   # All three Comb03 ID conditions = 75
+./deploy.sh run -t 3 --id knife_to_bowl --index 2 # Replay one case
+~~~
+
+`./deploy.sh run --all` retains the ten fixed demos. For batch runs, choose either `--id` or `--ood`. Both support `--index` and `--seed`. Custom prompts require `--ood`. The [ID condition table](deployment/WORKSTATION.md#批量测试-id) lists the available targets. Each batch records its split in `plan.json` and reports results separately for each condition.
 
 ### OOD evaluation for all ten models
 

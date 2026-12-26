@@ -35,7 +35,7 @@ def test_workstation_menu_and_batch(monkeypatch):
 
 def test_comb10_ood_batch_and_interruption(monkeypatch, tmp_path):
     launcher = runpy.run_path(str(ROOT / 'scripts/workstation.py'))
-    parse, run = launcher['parse_args'], launcher['run_ood']
+    parse, run = launcher['parse_args'], launcher['run_batch']
     for invalid in (['--all', '--ood', 'both'], ['-t', '1', '--ood', 'open'],
                     ['-t', '10', '-n', '25'], ['-t', '10', '--ood', 'stack', '-n', '0'],
                     ['-t', '10', '--ood', 'stack', '-n', '101']):
@@ -158,16 +158,21 @@ def test_replan_from_current_state_and_keep_video_clock(monkeypatch, tmp_path, m
     assert recorded == frames
 
 
-def test_all_ood_routes_serially_and_scores_separately(monkeypatch, tmp_path):
+@pytest.mark.parametrize('split,counts', [('id', [3, 2, 3, 1, 3, 3, 1, 2, 2, 2]),
+                                          ('ood', [3, 1, 2, 1, 1, 7, 1, 1, 1, 2])])
+def test_all_routes_serially_and_scores_separately(monkeypatch, tmp_path, split, counts):
     launcher = runpy.run_path(str(ROOT / 'scripts/workstation.py'))
-    parse, run = launcher['parse_args'], launcher['run_ood']
-    args = parse(['run', '--all', '--ood', '-n', '25'])
-    assert [len(v) for v in args.conditions.values()] == [3, 1, 2, 1, 1, 7, 1, 1, 1, 2]
-    assert parse(['run', '-t', '6', '--ood', 'all']).conditions['comb06'] == args.conditions['comb06']
-    assert parse(['run', '-t', '3', '--ood', 'fork']).conditions == {'comb03': ('fork',)}
-    assert parse(['run', '-t', '10', '--ood', 'both', '-n', '100']).episodes == 100
-    for opts in (['-t', '8', '--ood', '-n', '26'], ['--all', '--ood', 'stack'],
-                 ['-t', '3', '--ood', 'left_shelf'], ['--all', '--ood', '-n', '26']):
+    parse, run = launcher['parse_args'], launcher['run_batch']
+    flag, total = '--' + split, sum(counts) * 25
+    args = parse(['run', '--all', flag, '-n', '25', '-c', '2'])
+    assert args.split == split.upper() and args.calls == 2
+    assert [len(v) for v in args.conditions.values()] == counts
+    assert parse(['run', '-t', '6', flag, 'all']).conditions['comb06'] == args.conditions['comb06']
+    key = 'knife_to_bowl' if split == 'id' else 'fork'
+    assert parse(['run', '-t', '3', flag, key]).conditions == {'comb03': (key,)}
+    assert parse(['run', '-t', '10', flag, 'both', '-n', '100']).episodes == 100
+    for opts in (['-t', '8', flag, '-n', '26'], ['--all', flag, 'stack'],
+                 ['-t', '3', flag, 'left_shelf'], ['--all', flag, '-n', '26']):
         with pytest.raises(SystemExit):
             parse(['run', *opts])
     active, started, seen = [], [], set()
@@ -185,19 +190,75 @@ def test_all_ood_routes_serially_and_scores_separately(monkeypatch, tmp_path):
         key = (task, target, pair)
         assert key not in seen
         seen.add(key)
-        choice = dict(correct=True, status='correct')
+        correct = target != 'bowl_right'
+        choice = dict(correct=correct, status='correct' if correct else 'wrong')
         return folder / task / target / str(pair) / 'head.mp4', dict(
             steps=50, success=target == 'left_shelf', outcome=dict(selection=choice))
 
     monkeypatch.setitem(run.__globals__, 'policy', service)
     monkeypatch.setitem(run.__globals__, 'episode', simulate)
     run(tmp_path, args)
-    assert not active and started == args.tasks and len(seen) == 500
+    assert not active and started == args.tasks and len(seen) == total
+    plan = json.loads((tmp_path / 'plan.json').read_text())
+    assert plan['split'] == args.split and plan['total'] == total and plan['scored']
+    assert all(indices == list(range(25)) for indices in plan['indices'].values())
     report = (tmp_path / 'README.md').read_text()
-    assert report.count('[视频]') == 500
+    assert report.count('[视频]') == total and f'SSD-VLA {args.split} ·' in report
+    if split == 'id':
+        assert 'bowl_left · 完成 25/25 场 · 成功 0/25（0.0%） · 选对 25/25' in report
+        assert 'bowl_right · 完成 25/25 场 · 成功 0/25（0.0%） · 选对 0/25' in report
+        assert 'plate_left · 完成 25/25 场 · 成功 0/25（0.0%） · 选对 25/25' in report
+        return
     assert 'right_plate · 完成 25/25 场 · 成功 0/25（0.0%） · 选对 25/25' in report
     assert 'left_shelf · 完成 25/25 场 · 成功 25/25' in report
     assert 'right_shelf · 完成 25/25 场 · 成功 0/25' in report
+
+
+def test_id_modes_and_released_initials(monkeypatch):
+    launcher = runpy.run_path(str(ROOT / 'scripts/workstation.py'))
+    parse, catalog = launcher['parse_args'], launcher['catalog']
+    from workstation.initial import id_initials
+    assert parse(['run', '--all']).split is None
+    assert parse(['run', '--model', '9', '--id', 'bottle', '--index', '24']).indices == {'comb09': [24]}
+    for opts in (['--ood'], ['--index', '25'], ['-p', 'Test'], ['--score-scene'], ['fork']):
+        with pytest.raises(SystemExit):
+            parse(['run', '-t', '3', '--id', *opts])
+    snapshots = id_initials()
+    assert set(snapshots) == {name for n in (3, 4, 5, 6) for name in catalog.ID[f'comb{n:02d}'].values()}
+    for name, rows in snapshots.items():
+        assert len(rows) == len({row['seed'] for row in rows}) == 25
+        for row in rows:
+            if name.startswith('id_c3'):
+                assert len(row['robot']['qpos']) == len(row['robot']['joint_drive_targets']) == 38
+            elif name.startswith('id_c4'):
+                assert len(row['poses']['cola_bottle']) == 4
+            else:
+                assert len(row['left_joints']) == len(row['right_joints']) == 6
+
+
+def test_paired_conditions_route_by_split(monkeypatch, tmp_path):
+    monkeypatch.syspath_prepend(str(ROOT / 'simulation'))
+    import catalog
+    monkeypatch.setattr(catalog, 'SCENES', tmp_path)
+    task, target = 'comb01', 'cup_bowl'
+    entries = []
+    (tmp_path / task).mkdir()
+    for split, groups, prompt in [('ID', catalog.ID, 'Place the cup.'), ('OOD', catalog.OOD, 'Place the bowl.')]:
+        name = groups[task][target]
+        entry = dict(file=f'{task}/{name}.json', name=name, split=split, comb=1,
+                     case_count=25, action_chunk=25, execution_horizon=25, max_control_steps=1000)
+        entries.append(entry)
+        rows = [dict(seed=932000 + i, prompt=prompt) for i in range(25)]
+        (tmp_path / entry['file']).write_text(json.dumps(dict(entry, cases=rows)))
+    (tmp_path / 'tasks.json').write_text(json.dumps(dict(conditions=entries)))
+    catalog.definition.cache_clear()
+    try:
+        assert catalog.scene(task, target, 24, 'ID')[2:] == (932024, 'Place the cup.')
+        assert catalog.scene(task, target, 24, 'OOD')[2:] == (932024, 'Place the bowl.')
+        allowed = catalog.allowed(task, [target], split='ID')
+        assert len(allowed) == 25 and allowed.isdisjoint(catalog.allowed(task, [target]))
+    finally:
+        catalog.definition.cache_clear()
 
 
 def test_released_ood_handoffs(monkeypatch):
@@ -397,7 +458,7 @@ def test_bad_prompt_options_are_rejected_before_launch(tmp_path):
 @pytest.mark.parametrize('scored', [False, True])
 def test_custom_report_one_policy_and_separate_results(monkeypatch, tmp_path, scored):
     launcher = runpy.run_path(str(ROOT / 'scripts/workstation.py'))
-    parse, run = launcher['parse_args'], launcher['run_ood']
+    parse, run = launcher['parse_args'], launcher['run_batch']
     prompts = ['Plate | <right> & [test](link)', '把盘子放下。']
     args = parse(['run', '-t', '5', '--ood', '-n', '2', '--seed', '17',
                   '-p', prompts[0], '-p', prompts[1]] + (['--score-scene'] if scored else []))

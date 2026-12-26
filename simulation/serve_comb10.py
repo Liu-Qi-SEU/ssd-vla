@@ -18,9 +18,13 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--port', type=int, default=8988)
 parser.add_argument('--step', type=int, choices=[5000, 10000], default=10000)
 parser.add_argument('--task', choices=catalog.CASES, default='comb10')
-parser.add_argument('--ood-target', action='append', default=[])
+selection = parser.add_mutually_exclusive_group()
+selection.add_argument('--ood-target', action='append', default=[])
+selection.add_argument('--id-target', action='append', default=[])
 parser.add_argument('--custom-prompts', action='store_true')
 args = parser.parse_args()
+if args.id_target and (args.custom_prompts or not set(args.id_target) <= catalog.ID[args.task].keys()):
+    parser.error('ID 评测只接受所选模型的预设 ID 条件')
 if args.step == 5000 and args.task not in ('comb08', 'comb10'):
     parser.error('step5000 只发布 Comb08 和 Comb10')
 port = args.port
@@ -35,7 +39,7 @@ fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 # key recorded by the action codec, just as in the original evaluation.
 key = json.loads((cp / 'soft_feedback.json').read_text())['method']['dataset_name']
 plan = json.loads((RUNS / 'plan.json').read_text(encoding='utf-8')) if args.custom_prompts else None
-allowed = catalog.allowed(args.task, args.ood_target, plan)
+allowed = catalog.allowed(args.task, args.id_target or args.ood_target, plan, 'ID' if args.id_target else 'OOD')
 import numpy as np
 sys.path[:0] = [str(ROBOTWIN), str(PROJECT_DIR.parent / 'src')]
 from policy.model import Model

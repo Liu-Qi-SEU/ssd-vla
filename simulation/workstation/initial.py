@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import tarfile
 
+from catalog import OOD
 from ssd_paths import REPO, SCENES
 
 HERE = Path(__file__).parent
@@ -36,7 +37,7 @@ def knife_root():
             return root
     kit = REPO / 'comb03-knife.tar.gz'
     if not kit.is_file():
-        raise ValueError(f'Comb03 exclude_blue 餐刀文件缺失或校验失败（{bundled}）{", ".join(problems)}。'
+        raise ValueError(f'Comb03 餐刀文件缺失或校验失败（{bundled}）{", ".join(problems)}。'
                          '请在仓库根目录执行 git pull --ff-only，仍有问题请查看 deployment/WORKSTATION.md。')
     with tarfile.open(kit, 'r:gz') as archive:
         files = {}
@@ -61,28 +62,39 @@ def handoffs():
     return json.loads((HERE / 'handoffs.json').read_text())
 
 
+@lru_cache(maxsize=1)
+def id_initials():
+    return json.loads((HERE / 'id_initials.json').read_text())
+
+
 def reference(number, doc, row, index, seed):
     defaults = json.loads((HERE / 'initial.json').read_text())
     ref = defaults.get(str(number), {})
-    if doc['split'] == 'OOD':
-        if number == 3 and row['target'] == 'knife':
-            knife_root()
-            ref = dict(geometry=ref['geometry'], seed=row['seed'], robot={'qpos': row['initial_qpos']},
-                       objects=row['actual']['objects'], supports=row['actual']['supports'])
-            holder = ref['geometry']['holder']
-            factor = row['holder_horizontal_scale']
-            holder['scale'] = [x * m for x, m in zip(holder['scale'], (factor, 1, factor))]
-            holder['offset'] = [x * m for x, m in zip(holder['offset'], (factor, factor, 1))]
-        elif number in (1, 3, 5, 6):
-            ref = {**ref, **handoffs()[doc['name']][index]}
-            if number in (5, 6):
-                ref['geometry']['plate'] = defaults['2']['geometry']['plate']
-            if number == 1 and set(ref['objects']) != set(row['pair'].split('_')):
-                raise ValueError('Mismatched held pair')
-        elif number == 2:
-            ref = dict(seed=seed, poses=row['initial_object_poses'], geometry=ref['geometry'])
-        elif number == 4:
-            ref = dict(seed=seed, geometry=defaults['2']['geometry'])
+    ood = doc['split'] == 'OOD'
+    if number == 3 and row['target'] == 'knife':
+        knife_root()
+    if number == 1:
+        # The paired ID and OOD cases have identical layouts and change which object is placed.
+        key = OOD['comb01'][row['pair']]
+        ref = {**ref, **handoffs()[key][index]}
+        if set(ref['objects']) != set(row['pair'].split('_')):
+            raise ValueError('Mismatched held pair')
+    elif number == 2:
+        ref = dict(seed=seed, poses=row['initial_object_poses'], geometry=ref['geometry'])
+    elif number == 3 and ood and row['target'] == 'knife':
+        ref = dict(geometry=ref['geometry'], seed=row['seed'], robot={'qpos': row['initial_qpos']},
+                   objects=row['actual']['objects'], supports=row['actual']['supports'])
+        holder = ref['geometry']['holder']
+        factor = row['holder_horizontal_scale']
+        holder['scale'] = [x * m for x, m in zip(holder['scale'], (factor, 1, factor))]
+        holder['offset'] = [x * m for x, m in zip(holder['offset'], (factor, factor, 1))]
+    elif number == 4 and ood:
+        ref = dict(seed=seed, geometry=defaults['2']['geometry'])
+    elif number in (3, 4, 5, 6):
+        scenes = handoffs() if ood else id_initials()
+        ref = {**ref, **scenes[doc['name']][index]}
+        if number in (5, 6):
+            ref['geometry']['plate'] = defaults['2']['geometry']['plate']
     if ref and ref['seed'] != seed:
         raise ValueError(f'Initial state and release seeds differ for {doc["name"]} index {index}')
     return ref

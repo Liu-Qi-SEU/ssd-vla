@@ -24,7 +24,24 @@ def tag(task, step):
     return f'ssd_vla_{step}' if task == 'comb10' else f'ssd_vla_{task}_{step}'
 
 
-# CLI names are unique within each task. Keep the two matched Comb10 goals adjacent.
+# CLI names are unique within a task and split. Several paired conditions share a name.
+ID = {
+    'comb01': {'cup_bowl': 'id_c1_cup_bowl', 'cup_plate': 'id_c1_cup_plate', 'bowl_plate': 'id_c1_bowl_plate'},
+    'comb02': {'cola_bottle': 'id_c2_cola_bottle', 'plate': 'id_c2_plate'},
+    'comb03': {'spoon_to_holder': 'id_c3_spoon_to_holder', 'spoon_to_bowl': 'id_c3_spoon_to_bowl',
+               'knife_to_bowl': 'id_c3_knife_to_bowl'},
+    'comb04': {'pick_bottle': 'id_c4_pick_bottle'},
+    'comb05': {'bowl_left': 'id_c5_id_bowl_left', 'bowl_right': 'id_c5_id_bowl_right',
+               'plate_left': 'id_c5_id_plate_left'},
+    'comb06': {'bowl_shelf': 'id_c6_id_bowl_to_shelf', 'cup_tray': 'id_c6_id_cup_to_food_tray',
+               'cup_shelf': 'id_c6_id_cup_to_shelf'},
+    'comb07': {'color': 'id_c7_color_id'},
+    'comb08': {'bin': 'id_c8_bin', 'drawer': 'id_c8_drawer'},
+    'comb09': {'mug': 'id_c9_mug', 'bottle': 'id_c9_bottle'},
+    'comb10': {'stack': 'id_c10_id_stack', 'open': 'id_c10_id_open'},
+}
+
+
 OOD = {
     'comb01': {'cup_bowl': 'ood_c1_cup_bowl_to_bowl', 'cup_plate': 'ood_c1_cup_plate_to_plate',
                'bowl_plate': 'ood_c1_bowl_plate_to_plate'},
@@ -48,10 +65,13 @@ def budget(task):
 
 
 @lru_cache(maxsize=None)
-def definition(task, target=None):
-    name = CASES[task][0] if target is None else OOD[task][target]
+def definition(task, target=None, split='OOD'):
+    if target is None:
+        split, name = 'ID', CASES[task][0]
+    else:
+        name = {'ID': ID, 'OOD': OOD}[split][task][target]
     doc = json.loads((SCENES / task / (name + '.json')).read_text())
-    if (doc['name'] != name or doc['comb'] != int(task[-2:]) or doc['split'] != ('ID' if target is None else 'OOD')
+    if (doc['name'] != name or doc['comb'] != int(task[-2:]) or doc['split'] != split
             or doc['action_chunk'] != 25 or doc['execution_horizon'] != 25):
         raise ValueError(f'Unexpected scene definition: {name}')
     if target is not None:
@@ -59,12 +79,12 @@ def definition(task, target=None):
         entry, = [e for e in entries if e['name'] == name]
         if (entry['file'] != f'{task}/{name}.json' or any(doc[k] != v for k, v in entry.items())
                 or len(doc['cases']) != entry['case_count'] or entry['case_count'] < budget(task)):
-            raise ValueError(f'Invalid OOD index for {name}')
+            raise ValueError(f'Invalid {split} index for {name}')
     return doc
 
 
-def scene(task, target=None, index=0):
-    doc = definition(task, target)
+def scene(task, target=None, index=0, split='OOD'):
+    doc = definition(task, target, split)
     if index not in range(1 if target is None else budget(task)):
         raise ValueError(f'Invalid scene index for {task}: {index}')
     row = doc['cases'][index]
@@ -76,20 +96,21 @@ def scene(task, target=None, index=0):
     return doc, row, seed, prompt
 
 
-def allowed(task, targets=(), plan=None):
+def allowed(task, targets=(), plan=None, split='OOD'):
     if plan is not None:
         from ood_prompt import validate_prompt
-        if not targets or list(targets) != plan['conditions'].get(task) or not plan['prompts']:
+        if (split != 'OOD' or plan.get('split', 'OOD') != split or not targets
+                or list(targets) != plan['conditions'].get(task) or not plan['prompts']):
             raise ValueError('Custom prompts require the selected OOD conditions')
         prompts = {validate_prompt(text) for text in plan['prompts']}
         seeds = {scene(task, target, i)[2] for target in targets for i in plan['indices'][task]}
         return {(seed, prompt) for seed in seeds for prompt in prompts}
+    if targets:
+        return {scene(task, target, i, split)[2:] for target in targets for i in range(budget(task))}
     if task == 'comb10':
         from comb10 import allowed_requests
         return allowed_requests()
-    if not targets:
-        return {scene(task)[2:]}
-    return {scene(task, target, i)[2:] for target in targets for i in range(budget(task))}
+    return {scene(task)[2:]}
 
 
 def image_shapes(task):

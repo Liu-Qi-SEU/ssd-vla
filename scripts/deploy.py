@@ -95,7 +95,9 @@ def parse_args() -> argparse.Namespace:
   ./deploy.sh run                          交互选择
   ./deploy.sh run --task comb05            运行指定任务
   ./deploy.sh run -t 10 --ood open -p      输入自定义指令，观察模型行为
-  ./deploy.sh run --all                    顺序运行十个任务
+  ./deploy.sh run --all                    顺序运行十个固定 ID 演示
+  ./deploy.sh run --all --id -n 25 -c 2    每个 ID 条件 25 场，共 550 场
+  ./deploy.sh run --all --ood -n 25 -c 2   每个 OOD 条件 25 场，共 500 场
   ./deploy.sh run --help                   查看指令、场景抽样、评分和推理参数
 
 以下选项用于环境预检、下载和单独启动策略服务。""")

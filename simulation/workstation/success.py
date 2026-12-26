@@ -74,6 +74,10 @@ class Outcome:
             criterion = {'exclude_blue': WIDE, 'on_plate': 'native_pick_cola_on_plate_test_hold150',
                          'specified_shelf': SPATIAL, 'ivory_rack': IVORY, 'mug_handle': MUG}.get(
                              world.doc['report_group'], criterion)
+        elif n == 2 and self.target == 'plate':
+            criterion = 'task2_plate_lift5cm_tcp5cm_hold150_v1'
+        elif n == 8 and self.target == 'drawer':
+            criterion = lid.LEGACY_PROTOCOL_ID
         if world.doc['success_criterion'] != criterion:
             raise ValueError('Workstation success criterion differs from the selected scene')
         self.evaluate = {1: self.placement, 2: self.pick, 3: self.insertion, 4: self.pick,
@@ -91,6 +95,7 @@ class Outcome:
         if n in (2, 4):
             self.prepare_pick()
         elif n == 3:
+            self.destination = world.row['destination']
             root = OVERLAY / 'custom_tasks'
             paths = {'spoon': root / 'task3_held_cutlery_bowl_holder/assets',
                      'fork': root / 'task3_held_fork_object_generalization/assets'}
@@ -117,6 +122,11 @@ class Outcome:
             self.target = world.row['spec']['target']
             self.handle = np.array(world.row['table_initial']['drawers'][self.target]['handle'][:3])
             self.slide_start = float(self.objects[self.target].get_qpos()[0])
+        elif n == 8 and self.target == 'drawer':
+            self.evaluate = self.bin_drawer
+            self.drawer_rules = yaml.safe_load((PROJECT_DIR / 'configs/comb08.yaml').read_text())['scene']
+            self.drawer_link = self.objects['drawer'].find_link_by_name('drawer')
+            self.ever_contact = False
         elif n == 8:
             self.tracker = lid.OpeningTracker()
             self.tracker.observe(self.matrix('bin_body'), self.matrix('lid'), initial=True)
@@ -194,7 +204,7 @@ class Outcome:
                 continue
             impulse = sum(norm(p.impulse) for p in points)
             if self.target in names and impulse > 1e-8:
-                support |= 'holder' in names
+                support |= self.destination in names
                 table |= 'table' in names
                 robot |= bool(names & self.robot_links)
             if names & {'holder','bowl'} and names & self.robot_links:
@@ -202,15 +212,16 @@ class Outcome:
         still = self.drift(self.target) < .00025
         released = self.command() > .8
         impact = self.peaks.get('impact', 0.)
-        # Original Holder base3 at scale .08. Height and radius from its collision mesh.
-        height, radius = .14367840886116026, .0769924807548523
+        # Height and radius of the scaled, upright collision meshes (bowl base5 and holder base3).
+        height, radius = ((.1173844044148922, .11292480193674564) if self.destination == 'bowl'
+                          else (.14367840886116026, .0769924807548523))
         radius *= self.world.row.get('holder_horizontal_scale', 1.)
         pose = self.matrix(self.target)
-        v = self.tool @ pose[:3, :3].T + pose[:3, 3] - self.start['holder']
+        v = self.tool @ pose[:3, :3].T + pose[:3, 3] - self.start[self.destination]
         inside = float(np.mean((v[:, 2] < height - .012) &
                                (np.sum(v[:, :2] ** 2, axis=1) < (.85 * radius) ** 2)))
         return self.window(support and not robot and not table and still, 125,
-                           extra=released and (self.target == 'knife' or impact < .025) and inside > .1,
+                           extra=released and (self.world.doc['success_criterion'] == WIDE or impact < .025) and inside > .1,
                            released=released,
                            correct_support_contact=support, robot_tool_contact=robot, table_contact=table,
                            inside_vertex_fraction=inside, max_support_robot_impulse=impact)
@@ -273,7 +284,29 @@ class Outcome:
     def bin(self):
         return self.tracker.observe(self.matrix('bin_body'), self.matrix('lid'))
 
+    def bin_drawer(self):
+        rules = self.drawer_rules
+        opened = float(self.objects['drawer'].get_qpos()[0])
+        self.ever_contact |= any(True for _ in self.finger_contacts('drawer'))
+        idle = self.peak('idle', norm(self.world.wrists[self.idle].global_pose.p - self.idle_start))
+        motion = self.peak('lid', norm(self.position('lid') - self.start['lid']))
+        # Handle center in the moving drawer link's frame, including the URDF scale and yaw.
+        handle = np.array([0., -.222, .077]) * self.world.row['initial_scene']['drawer']['scale']
+        pose = self.drawer_link.get_pose().to_transformation_matrix()
+        distance = norm(self.world.wrists[self.arm].global_pose.p - (pose[:3, :3] @ handle + pose[:3, 3]))
+        released = self.command() > .8
+        good = (opened >= rules['minimum_drawer_opening'] and released and distance > .13 and self.ever_contact
+                and motion < rules['maximum_non_target_lid_displacement']
+                and idle <= rules['maximum_inactive_tcp_displacement'])
+        return self.window(good, rules['stable_physics_steps'], drawer_opening_m=opened, released=released,
+                           ever_target_contact=self.ever_contact, handle_distance_m=distance,
+                           max_lid_displacement_m=motion, inactive_tcp_max_displacement_m=idle)
+
     def mug(self):
+        if self.world.row.get('kind') == 'bottle':
+            lift = float(self.position('bottle')[2] - self.start['bottle'][2])
+            fingers = {finger for finger, _ in self.finger_contacts('bottle')}
+            return dict(success=lift > .04 and len(fingers) == 2, lift_m=lift, contact_fingers=sorted(fingers))
         pose = self.matrix('mug')
         lift = float(pose[2, 3] - self.start['mug'][2])
         if self.world.ood:
@@ -290,6 +323,7 @@ class Outcome:
         return pose[:3, 3] + .12 * pose[:3, 0]
 
     def prepare_pick(self):
+        self.pick_target = 'plate' if self.target == 'plate' else 'bottle'
         self.joint_start = self.world.robot.get_qpos().copy()
         self.idle_start = self.tcp(self.idle)
         data = json.loads((OVERLAY / 'scenes/task4/assets/cola_bottle/model_data0.json').read_text())
@@ -297,6 +331,9 @@ class Outcome:
         self.grasp_points = np.array(data['contact_points_pose'])[:, :3, 3] * scale
         if self.world.number == 2:
             self.pick_rules = yaml.safe_load((RULES / 'task2_stable_grasp_lift5cm_protocol.yaml').read_text())
+            if self.pick_target == 'plate':
+                # Rim annotations from pick_cola_or_plate_choice_v1.load_actors.
+                self.grasp_points = np.array([[0, 1.58, z] for z in (4.12, -4.12)]) * .025
             corners = np.array(list(np.ndindex(2, 2, 2))) - .5
             self.bounds = {'bottle': (data['center'] + corners * data['extents']) * scale,
                            'plate': vertices(OBJECTS / '003_plate/visual/base0.glb') * .025}
@@ -367,16 +404,18 @@ class Outcome:
     def pick(self):
         # ID24: simultaneous evidence in a recoverable 150-physics-step hold window.
         world = self.world
-        pose = self.matrix('bottle')
-        lift = float(pose[2, 3] - self.start['bottle'][2])
+        target = self.pick_target
+        pose = self.matrix(target)
+        lift = float(pose[2, 3] - self.start[target][2])
         tcp_local = (self.tcp(self.arm) - pose[:3, 3]) @ pose[:3, :3]
         distance = float(np.linalg.norm(self.grasp_points - tcp_local, axis=1).min())
-        drift = norm(self.position('plate') - self.start['plate'])
+        other_key = 'bottle' if target == 'plate' else 'plate'
+        drift = norm(self.position(other_key) - self.start[other_key]) if other_key in self.start else 0.
         idle = norm(self.tcp(self.idle) - self.idle_start)
         delta = abs(world.robot.get_qpos() - self.joint_start)
         motion, inactive = (float(delta[world.groups[i][:6]].max()) for i in (self.arm, self.idle))
         grip, other = self.command(), self.command(self.idle)
-        contacts = list(self.finger_contacts('bottle'))
+        contacts = list(self.finger_contacts(target))
         fingers = len({finger for finger, _ in contacts})
         metrics = dict(target_lift_m=lift, target_grasp_contact_to_tcp_m=distance,
                        inactive_joint_max_deviation_rad=inactive, inactive_tcp_displacement_m=idle,
@@ -393,18 +432,23 @@ class Outcome:
                 metrics['physical_success'] &= distractor <= .015
             return self.window(metrics['physical_success'] and drift <= .001, 150, **metrics)
 
-        heights = [(p - pose[:3, 3]) @ pose[:3, 1] for _, p in contacts]
-        metrics.update(bottle_tilt_degrees=float(np.degrees(np.arccos(np.clip(pose[2, 1], -1, 1)))),
-                       gripper_approach_abs_z=abs(float(world.wrists[self.arm].global_pose.to_transformation_matrix()[2, 0])),
-                       bottle_body_contact=bool(heights and min(heights) >= .05 and max(heights) <= .12))
-        metrics = bottle.evaluate_grasp_metrics(metrics, self.pick_rules)
+        if target == 'plate':
+            metrics['physical_success'] = bool(lift >= self.pick_rules['min_target_lift_m'] and distance <= .085
+                                               and drift <= .015 and idle <= self.pick_rules['max_inactive_tcp_displacement_m']
+                                               and motion > .1 and grip < .8 and other > .95 and fingers == 2)
+        else:
+            heights = [(p - pose[:3, 3]) @ pose[:3, 1] for _, p in contacts]
+            metrics.update(bottle_tilt_degrees=float(np.degrees(np.arccos(np.clip(pose[2, 1], -1, 1)))),
+                           gripper_approach_abs_z=abs(float(world.wrists[self.arm].global_pose.to_transformation_matrix()[2, 0])),
+                           bottle_body_contact=bool(heights and min(heights) >= .05 and max(heights) <= .12))
+            metrics = bottle.evaluate_grasp_metrics(metrics, self.pick_rules)
         result = self.window(metrics['physical_success'], self.pick_rules['stable_hold_physics_steps'], **metrics)
         # Match the native trajectory visibility check once per control, and check
         # the current head and wrist segmentation before accepting a stable grasp.
         if result['success']:
             world.rgb(True)
             wrist = world.cameras[1 + self.arm].get_picture('Segmentation')[:, :, 1]
-            pixels = int(np.count_nonzero(wrist == self.objects['bottle'].per_scene_id))
+            pixels = int(np.count_nonzero(wrist == self.objects[target].per_scene_id))
             result.update(wrist_bottle_pixels=pixels, fully_in_frame=self.framed(), head_visible=self.visible())
             result['success'] = (self.trajectory_visible and result['head_visible']
                                  and result['fully_in_frame'] and pixels >= 200)
