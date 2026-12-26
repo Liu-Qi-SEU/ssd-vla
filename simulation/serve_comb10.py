@@ -110,6 +110,7 @@ def serve(obj):
 
 serve(Model(dict(checkpoint_path=str(cp), base_model_path=os.getenv('DREAM_VL_CHECKPOINT', str(DATA / 'Dream-VL-7B')),
                  dream_root=str(Path(os.environ['DREAM_VLX_ROOT']) / 'vla'), action_method='soft_feedback',
-                 feedback_calls=2, allow_refinement_call_override=True, device='cuda:0', action_chunk=25,
+                 feedback_calls=2, allow_refinement_call_override=True, fixed_visual_adapter=True,
+                 device='cuda:0', action_chunk=25,
                  action_dim=14, execution_horizon=25, num_images_in_input=3, use_proprio=True,
                  unnorm_key=key, action_log=str(log), attention_implementation='sdpa')))

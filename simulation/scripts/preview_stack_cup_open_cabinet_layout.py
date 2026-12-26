@@ -385,21 +385,6 @@ def main():
         cameras={k:dict(width=c.width,height=c.height,fovy_degrees=float(np.rad2deg(c.fovy)),
             pose_matrix=c.get_pose().to_transformation_matrix().tolist()) for k,c in cameras.items()})
     save(out/'camera_verification.json',camera_proof)
-    head = cameras['head_camera']
-    # Extra review sensor has exactly the native head extrinsics/fovy/aspect.
-    # It does not alter any training sensor or its 320x240 observations.
-    review = task.scene.add_camera('review_only_native_head_high_resolution', 1280, 960, head.fovy, .1, 100)
-    review.set_pose(head.entity.get_pose())
-    overhead = task.scene.add_camera('review_only_overhead', 1000, 700, np.deg2rad(44), .05, 100)
-    top_rotation = np.array([[0., -1., 0.], [0., 0., 1.], [-1., 0., 0.]])
-    overhead.set_pose(sp.Pose([0, -.025, 1.9], t3d.quaternions.mat2quat(top_rotation)))
-
-    def capture(cam, path):
-        task.scene.update_render()
-        cam.take_picture()
-        arr = np.clip(cam.get_picture('Color')[..., :3]*255, 0, 255).astype(np.uint8)
-        Image.fromarray(arr).save(path)
-
     if episode_cfg is not None:
         if not spec['cups_left']:
             task.change_layout(-1)
@@ -448,6 +433,22 @@ def main():
         from rollout import run
         run(task,cameras,update_wrist,out,spec,episode_cfg)
         return
+
+    # Allocate the two high-resolution review cameras only for layout previews.
+    head = cameras['head_camera']
+    # Extra review sensor has exactly the native head extrinsics/fovy/aspect.
+    # It does not alter any training sensor or its 320x240 observations.
+    review = task.scene.add_camera('review_only_native_head_high_resolution', 1280, 960, head.fovy, .1, 100)
+    review.set_pose(head.entity.get_pose())
+    overhead = task.scene.add_camera('review_only_overhead', 1000, 700, np.deg2rad(44), .05, 100)
+    top_rotation = np.array([[0., -1., 0.], [0., 0., 1.], [-1., 0., 0.]])
+    overhead.set_pose(sp.Pose([0, -.025, 1.9], t3d.quaternions.mat2quat(top_rotation)))
+
+    def capture(cam, path):
+        task.scene.update_render()
+        cam.take_picture()
+        arr = np.clip(cam.get_picture('Color')[..., :3]*255, 0, 255).astype(np.uint8)
+        Image.fromarray(arr).save(path)
 
     records = []
     for side, name in [(1, 'A_cups_left_cabinet_right'), (-1, 'B_cabinet_left_cups_right')]:

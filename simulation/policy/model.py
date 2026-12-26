@@ -161,6 +161,24 @@ class Model(ModelTemplate):
             # the forward path uses the native CUDA autocast precision.
             base.visual.float()
         self.model = PeftModel.from_pretrained(base, lora_path, local_files_only=True)
+        if cfg.get("fixed_visual_adapter") and "visual" in (adapter_config.get("modules_to_save") or []):
+            # The standalone server never disables or switches adapters. PEFT also
+            # registers a full original_module for that case (~2.5 GiB). Keep only
+            # the exact trained encoder that forward() selects, before moving to CUDA.
+            from peft.utils.other import ModulesToSaveWrapper
+
+            visual = base.visual
+            if (not isinstance(visual, ModulesToSaveWrapper) or visual.disable_adapters
+                    or visual.active_adapters != [self.model.active_adapter]):
+                raise RuntimeError("Expected one active, saved visual encoder for the fixed policy")
+            base.visual = visual.modules_to_save[self.model.active_adapter]
+            del visual
+            if self.device.type == "cuda":
+                # CUDA autocast runs these projections in policy precision. Store
+                # them that way once; keep normalization and rotary buffers FP32.
+                for module in base.visual.modules():
+                    if isinstance(module, (torch.nn.Linear, torch.nn.Conv3d)):
+                        module.to(dtype=self.dtype)
         # predict_action is a method on the wrapped Dream model, so make the
         # statistics available on that underlying model as well as the PEFT wrapper.
         base.norm_stats = norm_stats

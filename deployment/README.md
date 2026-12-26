@@ -14,6 +14,8 @@ bash install.sh
 
 ## 在第二个终端运行 Comb10
 
+单张 24 GB 卡同时跑策略和仿真时，先用 Ctrl+C 停掉旧版策略服务，再在仓库根目录执行 `git pull --ff-only` 和 `bash deploy.sh --offline --policy-only --serve`。新版服务只加载使用中的视觉编码器到 GPU，并按推理精度存放视觉投影层。仅更新后重开仿真，旧服务占用的显存不会释放。已下载的权重和仿真包可以复用。
+
 保持显示 `READY ssd_vla_10000 8988` 的第一终端运行。在同一工作站的第二终端进入仓库根目录，执行：
 
 ~~~bash
