@@ -94,8 +94,9 @@ def parse_args() -> argparse.Namespace:
   ./deploy.sh list                         查看任务
   ./deploy.sh run                          交互选择
   ./deploy.sh run --task comb05            运行指定任务
+  ./deploy.sh run -t 10 --ood open -p      输入自定义指令，观察模型行为
   ./deploy.sh run --all                    顺序运行十个任务
-  ./deploy.sh run --help                   查看推理、执行和总步数参数
+  ./deploy.sh run --help                   查看指令、场景抽样、评分和推理参数
 
 以下选项用于环境预检、下载和单独启动策略服务。""")
     p.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parents[1])

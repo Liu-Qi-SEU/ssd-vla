@@ -7,6 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from ood_prompt import resolve
 from rollout_options import add_rollout_options, run_label
 from ssd_paths import PROJECT_DIR, ROBOTWIN, RUNS, SCENES, check_assets
 
@@ -69,10 +70,12 @@ def main():
     parser.add_argument('--inspect', action='store_true', help='Print the scene without starting a simulator')
     args = parser.parse_args()
     row = episode(args.condition, args.target, args.pair)
+    instruction = resolve(RUNS, 'comb10', args.target if args.condition == 'paraphrase' else None,
+                          args.pair, row['spec']['instruction'])
     if args.inspect:
         print(json.dumps(row['spec'], indent=2))
         return
-    out = (RUNS / 'comb10' / f'step{args.step}' / args.condition / args.target
+    out = (instruction.root(RUNS) / 'comb10' / f'step{args.step}' / args.condition / args.target
            / run_label(args, DEFAULT_LIMIT) / f'pair{args.pair:03d}')
     if (out / 'receipt.json').exists():
         parser.error(f'Receipt already exists at {out}; select another SSD_VLA_RUNS directory')
@@ -91,7 +94,7 @@ def main():
     finally:
         conn.close()
     limit = args.max_steps or DEFAULT_LIMIT
-    print(f'Comb10 / {row["spec"]["instruction"]} / soft{args.calls} / pair {args.pair}'
+    print(f'Comb10 / {instruction.text} / soft{args.calls} / pair {args.pair}'
           f' / 每次执行 {args.execution_horizon} 步 / 上限 {limit} 步 → {out}', flush=True)
     env = dict(os.environ, PORT=str(args.port), TAG=f'ssd_vla_{args.step}', CONDITION=args.condition,
                SSD_VLA_EXEC_STEPS=str(args.execution_horizon), SSD_VLA_MAX_STEPS=str(limit),

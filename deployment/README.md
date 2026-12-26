@@ -1,8 +1,17 @@
 # SSD-VLA 工作站安装
 
-**已经跑通 Comb10 的工作站**可直接看[十个模型的中文操作表](WORKSTATION.md)。先关闭之前的策略进程，更新代码，再用 `./deploy.sh list` 查看场景。运行 `./deploy.sh run --task comb05` 可直接测试 Comb05。用 `./deploy.sh run -t 5 -c 10 -e 8 -m 150` 指定每次推理 10 轮、执行 8 步、全场最多 150 步。单终端入口会自行启停策略服务。
+**已跑过 Comb10 的工作站**可直接使用[单卡操作手册](WORKSTATION.md)。先在旧策略终端按 Ctrl+C，更新代码后用一个终端运行。以下示例选择 Comb10 的柜门场景，等提示出现后输入自己的指令。
 
-适用于 Linux x86-64、Python 3.10–3.12 和已装 NVIDIA 驱动的工作站。以下命令均在已有的 `ssd-vla` 仓库根目录执行（这里能看到 `README.md` 和 `deploy.sh`）。旧版仓库先执行一次 `git pull --ff-only`。
+~~~bash
+git pull --ff-only
+./deploy.sh run -t 10 --ood open -p
+~~~
+
+自定义指令默认只录制行为。要给同义改写打分或在相同初态上做对照，请看[评分说明](WORKSTATION.md#什么时候开启评分)和[多指令示例](WORKSTATION.md#对比多条指令)。仅使用单终端入口时，无需提前启动下面的双终端服务。
+
+## 首次安装
+
+工作站仿真包需要 Linux x86-64、**Python 3.10** 和支持 Vulkan 光追的 NVIDIA 驱动。仅安装策略时可用 Python 3.10–3.12。以下命令均在已有的 `ssd-vla` 仓库根目录执行（这里能看到 `README.md` 和 `deploy.sh`）。旧版仓库先执行一次 `git pull --ff-only`。
 
 ~~~bash
 bash install.sh
@@ -13,6 +22,17 @@ bash install.sh
 - **预检**：出现 `SSD-VLA 预检通过` 表示 CUDA 矩阵运算、选定文件的 SHA-256、推理模块、三路图像预处理、动作编码和场景索引检查通过。记录见 `deployment/last_check.json`。`--no-gpu` 仅用于无卡检查，跳过 CUDA 运算，不能用于启动服务。
 - **启动**：如需安装后直接启动，使用 `bash install.sh --serve`。已通过预检的机器也可以用 `bash deploy.sh --offline --policy-only --serve`。出现 `READY ssd_vla_10000 8988` 才表示模型加载完成，服务监听 `127.0.0.1:8988`。在前台按 Ctrl+C 停止。
 - **仿真**：Comb10 的独立闭环使用 SAPIEN 和 RoboTwin 的资产子集，无需单独安装 XPolicyLab。其他任务的集成要求见[仿真说明](../simulation/README.md)。
+
+## 准备单终端仿真
+
+若已按上文完成策略安装，且尚未下载共用仿真包，可在能访问 GitHub 的工作站执行以下命令。第二行会使用本地文件启动一次固定 ID 演示，结束后自动关闭本次服务。
+
+~~~bash
+bash sim.sh --git --download-only
+./deploy.sh run -t 10
+~~~
+
+需要其他模型时，先准备对应权重。全部十个模型可用 `bash install.sh --task all` 安装和检查。离线文件布局见[内网部署](#已有模型或公司内网)。完成后按[工作站操作手册](WORKSTATION.md)选择模型、场景和指令。
 
 ## 在第二个终端运行 Comb10
 

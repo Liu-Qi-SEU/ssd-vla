@@ -19,6 +19,7 @@ parser.add_argument('--port', type=int, default=8988)
 parser.add_argument('--step', type=int, choices=[5000, 10000], default=10000)
 parser.add_argument('--task', choices=catalog.CASES, default='comb10')
 parser.add_argument('--ood-target', action='append', default=[])
+parser.add_argument('--custom-prompts', action='store_true')
 args = parser.parse_args()
 if args.step == 5000 and args.task not in ('comb08', 'comb10'):
     parser.error('step5000 只发布 Comb08 和 Comb10')
@@ -33,7 +34,8 @@ fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 # Comb01 also stores twelve component datasets. Use the aggregate training
 # key recorded by the action codec, just as in the original evaluation.
 key = json.loads((cp / 'soft_feedback.json').read_text())['method']['dataset_name']
-allowed = catalog.allowed(args.task, args.ood_target)
+plan = json.loads((RUNS / 'plan.json').read_text(encoding='utf-8')) if args.custom_prompts else None
+allowed = catalog.allowed(args.task, args.ood_target, plan)
 import numpy as np
 sys.path[:0] = [str(ROBOTWIN), str(PROJECT_DIR.parent / 'src')]
 from policy.model import Model
@@ -103,6 +105,7 @@ class Endpoint(BaseHTTPRequestHandler):
                 row = json.loads(f.read())
             assert (
                 row["checkpoint"] == str(cp)
+                and row["instruction"] == instr
                 and row.get("sampling_steps", 1) == n
                 and np.shape(row["model_action_chunk"]) == (25, 14)
             )

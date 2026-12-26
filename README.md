@@ -1,5 +1,7 @@
 # SSD-VLA
 
+**单卡工作站** · [中文操作手册](deployment/WORKSTATION.md) · [输入自己的指令](deployment/WORKSTATION.md#自定义指令) · [十个模型和场景表](deployment/WORKSTATION.md#ood-场景表) · [首次安装](deployment/README.md)
+
 SSD-VLA learns continuous dual-arm robot control using distributions over a vision-language model's native tokens. This repository contains the algorithm, training configurations and the simulation task implementations for Comb01–Comb10.
 
 | Resource | Contents |
@@ -15,7 +17,7 @@ See [the evaluation scope](docs/evaluation_scope.md) for the 17 OOD reporting gr
 
 ## Run one or all ten policies on a workstation
 
-After [installing the policy and shared simulator](deployment/README.md), stop any manually started policy and use one terminal in the repository root. The launcher checks local files, loads one policy at a time and releases the GPU when it finishes that policy's episodes. [中文使用指南与十个任务对照表](deployment/WORKSTATION.md)
+After [installing the policy and shared simulator](deployment/README.md), stop any manually started policy and use one terminal in the repository root. The launcher checks local files, loads one policy at a time and releases the GPU when it finishes that policy's episodes.
 
 ~~~bash
 ./deploy.sh list                       # Show the ten ID scenes and OOD selectors
@@ -24,6 +26,27 @@ After [installing the policy and shared simulator](deployment/README.md), stop a
 ./deploy.sh run --all                  # Run all ten sequentially
 ./deploy.sh run --help                 # Show all rollout options
 ~~~
+
+### Try your own instruction
+
+Select a checkpoint with `--model` (also `-t` or `--task`), choose one of its existing scenes with `--ood` and supply the task instruction with `-p` or `--prompt`. This works for all ten models. Use `-p` alone to type a line when prompted.
+
+~~~bash
+./deploy.sh run --model 10 --ood open -p
+./deploy.sh run -t 10 --ood open -p 'Open the cabinet.' -n 5 --seed 42
+~~~
+
+Custom prompts default to **observation only**. The simulator records the entire episode up to the control limit and writes `success: null`. Changing the instruction leaves the physical scene intact. Add `--score-scene` only when the intended goal matches the selected condition. For example, `open` always scores cabinet opening, even if your text asks for cup stacking.
+
+Compare wording on matched initial states by repeating `-p` or passing a UTF-8 file with one prompt per nonblank line. Preview the [three example prompts](examples/comb10_open_prompts.txt) below. Remove `--dry-run` to run all 15 episodes and score each prompt separately.
+
+~~~bash
+./deploy.sh run -t 10 --ood open --prompt-file examples/comb10_open_prompts.txt -n 5 --seed 42 --score-scene --dry-run
+~~~
+
+The launcher samples existing cases without replacement for custom prompts. Use `--seed` to repeat the draw or `--index 0` to replay one case. A bare `--ood` applies every prompt to every condition of the selected model. Each run writes a report and videos under `outputs/workstation/<timestamp>/`. Prompts are stored in plain text in the local report, plan and action logs. See the [paired comparison guide](deployment/WORKSTATION.md#对比多条指令).
+
+### Control the rollout
 
 For example, run Comb05 with 10 refinement passes per prediction, execute the first 8 actions, then observe again. Stop after 150 controls. These two commands are equivalent.
 
@@ -40,11 +63,11 @@ For example, run Comb05 with 10 refinement passes per prediction, execute the fi
 | `--step` | Checkpoint training step | 10000, also 5000 for Comb08 and Comb10 |
 | `--port` | Local policy port | 8988 |
 
-The same options work with the menu and `--all`. All ten tasks stop as soon as their success criteria are met, even partway through a prediction. Otherwise they run until the control limit. Open `outputs/workstation/<timestamp>/README.md` for each outcome and video. By default each model runs one fixed ID scene.
+The same options work with the menu and `--all`. Scored episodes stop on success even partway through a prediction. Otherwise they run until the control limit. Open `outputs/workstation/<timestamp>/README.md` for each outcome and video. By default each model runs one fixed ID scene.
 
 ### OOD evaluation for all ten models
 
-**Before running all conditions**, place the separate `comb03-knife.tar.gz` next to `deploy.sh` or provide the nine verified knife files in the scene overlay. Only Comb03 `exclude_blue` requires them. See [asset setup](simulation/workstation/README.md) and the [full condition table](deployment/WORKSTATION.md#批量测试-ood).
+**Before running all conditions**, place the separate `comb03-knife.tar.gz` next to `deploy.sh` or provide the nine verified knife files in the scene overlay. Only Comb03 `exclude_blue` requires them. See [asset setup](simulation/workstation/README.md) and the [full condition table](deployment/WORKSTATION.md#ood-场景表).
 
 ~~~bash
 ./deploy.sh run --all --ood -n 25 -c 2       # 20 conditions × 25 episodes = 500
@@ -55,7 +78,7 @@ The same options work with the menu and `--all`. All ten tasks stop as soon as t
 ./deploy.sh run -t 10 --ood both -n 25 -c 2   # 25 pairs, 50 episodes
 ~~~
 
-Choose one command. `--ood` and `--ood all` select every released OOD condition for the selected models. `-n` / `--episodes` sets the number of cases **per condition** (default 1, up to 25 for Comb01–09 or 100 for Comb10 alone). Each invocation starts at index 0 in a new directory. The launcher loads each policy once, runs its cases sequentially and lists the videos and receipts in the report. Each condition has its own success rate based on completed episodes. Comb05 reports right-side selection and strict stacking separately. The workstation uses local inverse kinematics for Comb01–09. See [evaluation scope](docs/evaluation_scope.md) before comparing these results with native benchmarks.
+Choose one command. `--ood` and `--ood all` select every released OOD condition for the selected models. `-n` / `--episodes` sets the number of cases **per condition and prompt** (default 1, up to 25 for Comb01–09 or 100 for Comb10 alone). Preset evaluations start at index 0 unless you select a seed or index. Each invocation uses a fresh directory. The launcher loads each policy once, runs its cases sequentially and lists the videos and receipts in the report. Each scored condition has its own success rate based on completed episodes. Comb05 reports right-side selection and strict stacking separately. The workstation uses local inverse kinematics for Comb01–09. See [evaluation scope](docs/evaluation_scope.md) before comparing these results with native benchmarks.
 
 ## Install the Comb10 policy
 

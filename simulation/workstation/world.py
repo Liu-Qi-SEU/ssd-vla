@@ -392,7 +392,7 @@ class World:
             result.extend([*p.p,*q,float(np.clip(opening,0,1))])
         return np.array(result).tolist()
 
-    def control(self, action):
+    def control(self, action, *, scored=True):
         # Same local Pinocchio controller as the standalone paired-cup rollout.
         previous = self.previous
         q = previous.copy()
@@ -420,10 +420,10 @@ class World:
                     self.joints[i].set_drive_target(float(previous[i]+(q[i]-previous[i])*tick/10))
                     self.joints[i].set_drive_velocity_target(float(vel[i]))
             self.tick()
-            if self.outcome.observe():
+            if scored and self.outcome.observe():
                 break
         self.previous = q
-        return self.outcome.success
+        return self.outcome.success if scored else None
 
     def snapshot(self):
         result = {}

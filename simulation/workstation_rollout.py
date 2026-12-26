@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 
 import catalog
+from ood_prompt import resolve
 from rollout_options import PREDICTION_HORIZON, action_prefixes, add_rollout_options, report_progress, run_label
 from scripts.episode_video import EpisodeVideo
 from ssd_paths import RUNS
@@ -34,9 +35,10 @@ def rollout(args):
     from workstation.world import World
     target, index = getattr(args, 'ood_target', None), getattr(args, 'index', 0)
     world = World(args.task, target, index) if target else World(args.task)
+    instruction = resolve(RUNS, args.task, target, index, world.prompt)
     default_limit = world.doc['max_control_steps']
     limit = args.max_steps or default_limit
-    out = RUNS / args.task / f'step{args.step}'
+    out = instruction.root(RUNS) / args.task / f'step{args.step}'
     if target:
         out = out / 'ood' / target / run_label(args, default_limit) / f'case{index:03d}'
     else:
@@ -44,7 +46,7 @@ def rollout(args):
     out.mkdir(parents=True, exist_ok=True)
     if (out / 'receipt.json').exists():
         raise FileExistsError(f'已有完整视频，请设置新的 SSD_VLA_RUNS。{out}')
-    print(f'{args.task} / {world.prompt} / soft{args.calls} → {out}', flush=True)
+    print(f'{args.task} / {instruction.text} / soft{args.calls} → {out}', flush=True)
     height, width, _ = catalog.image_shapes(args.task)[0]
     initial = world.snapshot()
     video = EpisodeVideo(out/'head.mp4', (width,height))
@@ -57,7 +59,7 @@ def rollout(args):
                 if steps % 5 == 0:
                     video.write(frames[0])
                 rgb = b''.join(frame.tobytes() for frame in frames)
-                header = dict(tag=tag, prompt=world.prompt, seed=world.seed, chunk=chunks,
+                header = dict(tag=tag, prompt=instruction.text, seed=world.seed, chunk=chunks,
                               calls=args.calls, state=world.state())
                 answer = request(args.port, 'POST', json.dumps(header).encode()+b'\n'+rgb)
                 if (answer['tag'] != tag or answer['request'] != header
@@ -71,7 +73,7 @@ def rollout(args):
                 log.flush()
                 chunks += 1
                 for i, action in enumerate(actions[:count], 1):
-                    success = world.control(action)
+                    success = world.control(action, scored=instruction.scored)
                     steps += 1
                     trace.write(json.dumps(world.snapshot(),allow_nan=False)+'\n')
                     if success:
@@ -92,11 +94,13 @@ def rollout(args):
     finally:
         video.close()
     video.verify()
+    ticks = world.outcome.ticks if instruction.scored else steps * 10
     receipt = dict(mode='workstation_ood_v1' if target else 'workstation_fixed_id_v2',
-                   scored=True, task=args.task, tag=tag,
+                   scored=instruction.scored, task=args.task, tag=tag,
                    success=success, stop_reason='success' if success else 'step_limit',
-                   success_criterion=world.doc['success_criterion'], outcome=world.outcome.metrics,
-                   physics_steps=world.outcome.ticks, simulation_seconds=world.outcome.ticks * .004,
+                   success_criterion=world.doc['success_criterion'] if instruction.scored else None,
+                   outcome=world.outcome.metrics if instruction.scored else None,
+                   physics_steps=ticks, simulation_seconds=ticks * .004,
                    final_hold_frames=3 if success else 0,
                    checkpoint=info['checkpoint'], calls=args.calls, condition=world.doc['name'],
                    index=index, seed=world.seed, prompt=world.prompt, initial=initial,
@@ -105,10 +109,13 @@ def rollout(args):
                    max_steps=limit, steps=steps, chunks=chunks, frames=video.frames)
     if target:
         receipt.update(split='OOD', ood_target=target, execution_arm=('left', 'right')[world.arm])
+    if instruction.number is not None:
+        receipt.update(mode='workstation_custom_prompt_v1', **instruction.metadata(world.prompt))
     tmp = out/'receipt.tmp'
     tmp.write_text(json.dumps(receipt, indent=2, allow_nan=False)+'\n')
     tmp.replace(out/'receipt.json')
-    print(f'{"任务成功" if success else "达到步数上限，未成功"}，执行 {steps} 步，视频保存在 {out / "head.mp4"}')
+    status = ('任务成功' if success else '达到步数上限，未成功') if instruction.scored else '已完成，未评分'
+    print(f'{status}，执行 {steps} 步，视频保存在 {out / "head.mp4"}')
 
 
 if __name__ == '__main__':

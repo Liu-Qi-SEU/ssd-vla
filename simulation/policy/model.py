@@ -489,6 +489,7 @@ class Model(ModelTemplate):
                     json.dumps(
                         {
                             "checkpoint": str(self.checkpoint),
+                            "instruction": self.instruction,
                             "action_method": self.action_method,
                             "sampling_steps": self.sampling_steps,
                             "prediction_horizon": self.action_chunk,

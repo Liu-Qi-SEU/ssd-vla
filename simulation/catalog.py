@@ -76,7 +76,14 @@ def scene(task, target=None, index=0):
     return doc, row, seed, prompt
 
 
-def allowed(task, targets=()):
+def allowed(task, targets=(), plan=None):
+    if plan is not None:
+        from ood_prompt import validate_prompt
+        if not targets or list(targets) != plan['conditions'].get(task) or not plan['prompts']:
+            raise ValueError('Custom prompts require the selected OOD conditions')
+        prompts = {validate_prompt(text) for text in plan['prompts']}
+        seeds = {scene(task, target, i)[2] for target in targets for i in plan['indices'][task]}
+        return {(seed, prompt) for seed in seeds for prompt in prompts}
     if task == 'comb10':
         from comb10 import allowed_requests
         return allowed_requests()

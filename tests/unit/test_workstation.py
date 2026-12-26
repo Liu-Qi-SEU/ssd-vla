@@ -66,6 +66,7 @@ def test_comb10_ood_batch_and_interruption(monkeypatch, tmp_path):
     assert '[视频](stack/2/head.mp4)' in result
 
 
+@pytest.mark.parametrize('mode', ['id', 'custom-scored', 'custom-observe'])
 @pytest.mark.parametrize('horizon,limit,success_at,observations,frames', [
     (7, 17, None, [0, 7, 14], [0, 5, 10, 15, 17]),
     (1, 5, None, [0, 1, 2, 3, 4], [0, 5]),
@@ -74,15 +75,29 @@ def test_comb10_ood_batch_and_interruption(monkeypatch, tmp_path):
     (7, 100, 7, [0], [0, 5, 7, 7, 7, 7]),
     (7, 9, 9, [0, 7], [0, 5, 9, 9, 9, 9]),
 ])
-def test_replan_from_current_state_and_keep_video_clock(monkeypatch, tmp_path, horizon, limit, success_at,
+def test_replan_from_current_state_and_keep_video_clock(monkeypatch, tmp_path, mode, horizon, limit, success_at,
                                                         observations, frames):
     monkeypatch.syspath_prepend(str(ROOT / 'simulation'))
     import workstation_rollout as sim
 
     controls, requests, recorded = [], [], []
+    options = {}
+    scoring = mode != 'custom-observe'
+    monkeypatch.delenv('SSD_VLA_PROMPT_ID', raising=False)
+    if mode != 'id':
+        options = dict(ood_target='right_plate', index=4)
+        plan = dict(conditions={'comb05': ['right_plate']}, indices={'comb05': [4]},
+                    scored=scoring, prompts=['请把盘子放下。'])
+        (tmp_path / 'plan.json').write_text(json.dumps(plan))
+        monkeypatch.setenv('SSD_VLA_WORKSTATION', '1')
+        monkeypatch.setenv('SSD_VLA_PROMPT_ID', '1')
+    if not scoring:
+        observations = list(range(0, limit, horizon))
+        frames = [*range(0, limit, 5), limit]
 
     class World:
         prompt, seed, initial_drift, skips = 'Test', 1, 0, [0, 0]
+        arm = 1
         doc = dict(name='test', max_control_steps=600, success_criterion='test')
         outcome = SimpleNamespace(ticks=0, metrics={})
 
@@ -95,8 +110,11 @@ def test_replan_from_current_state_and_keep_video_clock(monkeypatch, tmp_path, h
         def snapshot(self):
             return dict(step=len(controls))
 
-        def control(self, action):
+        def control(self, action, *, scored):
+            assert scored is scoring
             controls.append(int(action[0]))
+            if not scored:
+                return None
             self.outcome.ticks += 10
             return len(controls) == success_at
 
@@ -105,6 +123,7 @@ def test_replan_from_current_state_and_keep_video_clock(monkeypatch, tmp_path, h
             return dict(task='comb05', tag='ssd_vla_comb05_10000', checkpoint='test')
         header, images = payload.split(b'\n', 1)
         req = json.loads(header)
+        assert req['prompt'] == ('Test' if mode == 'id' else '请把盘子放下。')
         start = req['state'][0]
         assert images == bytes([start] * 3) and req['calls'] == 3
         requests.append(start)
@@ -114,17 +133,24 @@ def test_replan_from_current_state_and_keep_video_clock(monkeypatch, tmp_path, h
 
     video = SimpleNamespace(write=lambda rgb: recorded.append(int(rgb[0])),
                             close=lambda: None, verify=lambda: None, frames=len(frames))
-    monkeypatch.setitem(sys.modules, 'workstation.world', SimpleNamespace(World=lambda task: World()))
+    monkeypatch.setitem(sys.modules, 'workstation.world', SimpleNamespace(World=lambda *args: World()))
     monkeypatch.setattr(sim, 'EpisodeVideo', lambda *args: video)
     monkeypatch.setattr(sim, 'RUNS', tmp_path)
     monkeypatch.setattr(sim, 'request', request)
     sim.rollout(SimpleNamespace(task='comb05', port=8988, step=10000, calls=3,
-                                execution_horizon=horizon, max_steps=limit))
+                                execution_horizon=horizon, max_steps=limit, **options))
     assert requests == observations
-    end_step = success_at or limit
-    result = json.loads(next(tmp_path.rglob('receipt.json')).read_text())
-    assert result['success'] == bool(success_at)
-    assert result['stop_reason'] == ('success' if success_at else 'step_limit')
+    end_step = success_at if scoring and success_at else limit
+    receipt, = tmp_path.rglob('receipt.json')
+    result = json.loads(receipt.read_text())
+    if mode != 'id':
+        assert 'prompt-01' in receipt.parts and result['prompt_id'] == 1
+        assert result['original_prompt'] == 'Test' and result['prompt'] == '请把盘子放下。'
+    assert result['scored'] is scoring
+    assert result['success'] is (bool(success_at) if scoring else None)
+    assert result['stop_reason'] == ('success' if scoring and success_at else 'step_limit')
+    if not scoring:
+        assert result['outcome'] is None and result['success_criterion'] is None
     assert result['steps'] == len(controls) == end_step
     assert result['physics_steps'] == end_step * 10
     for start, end in zip(observations, observations[1:] + [end_step]):
@@ -290,3 +316,115 @@ def test_external_knife_is_checked_before_model_load(monkeypatch, tmp_path):
                 assert sorted(p.name for p in initial.knife_root().iterdir()) == sorted(files)
     finally:
         initial.knife_root.cache_clear()
+
+
+def test_prompt_cli_and_paired_sampling(monkeypatch, tmp_path):
+    launcher = runpy.run_path(str(ROOT / 'scripts/workstation.py'))
+    parse, trials = launcher['parse_args'], launcher['trials']
+    base = ['run', '--model', '6', '--ood', 'left_shelf']
+    assert parse(base + ['-n', '3']).indices == {'comb06': [0, 1, 2]}
+    prompts = ['Put it on the left shelf.', '请把盘子放到右边。']
+    args = parse(base + ['--prompt', prompts[0], '-p', prompts[1], '--seed', '0', '-n', '8'])
+    assert args.prompts == prompts and args.scored is False
+    assert args.tasks == ['comb06'] and args.seed == 0
+    rows = list(trials(args, 'comb06'))
+    assert len(rows) == 16
+    assert [i for _, i, p in rows if p == 1] == [i for _, i, p in rows if p == 2]
+    assert len({i for _, i, _ in rows}) == 8
+    source = tmp_path / 'test prompts.txt'
+    source.write_text('\ufeff' + '\r\n\r\n'.join(prompts) + '\r\n', encoding='utf-8')
+    right = parse(['run', '-t', '6', '--ood', 'right_shelf', '--seed', '0', '-n', '8',
+                   '--prompt-file', str(source), '--score-scene'])
+    assert right.prompts == prompts and right.indices == args.indices and right.scored
+    monkeypatch.setattr(sys, 'stdin', io.StringIO('10\nOpen the cabinet!\n'))
+    menu = parse(['run', '--ood', 'open', '--index', '99', '-p'])
+    assert menu.prompts == ['Open the cabinet!'] and menu.indices == {'comb10': [99]}
+    auto = parse(['run', '--all', '--ood', '-p', 'Let go.', '-n', '25'])
+    assert isinstance(auto.seed, int) and launcher['describe'](auto)[0] == 500
+    again = parse(['run', '--all', '--ood', '-n', '25', '--seed', str(auto.seed)])
+    assert again.indices == auto.indices and again.scored
+    assert set(auto.indices['comb06']) == set(range(25))
+
+
+def test_bad_prompt_options_are_rejected_before_launch(tmp_path):
+    parse = runpy.run_path(str(ROOT / 'scripts/workstation.py'))['parse_args']
+    empty = tmp_path / 'empty.txt'
+    empty.write_text('  \n\n')
+    for options in (['-p', '   '], ['--prompt', 'one\ntwo'], ['-p', 'x' * 7000],
+                    ['-p', 'Hello', '--prompt-file', str(empty)], ['--prompt-file', str(empty)],
+                    ['--prompt-file', str(tmp_path / 'missing')], ['--score-scene'],
+                    ['--index', '25'], ['--index', '-1'], ['--index', '0', '-n', '2'],
+                    ['--seed', '10', '--index', '0']):
+        with pytest.raises(SystemExit):
+            parse(['run', '-t', '1', '--ood', *options])
+    for options in (['-p', 'Hello'], ['--dry-run'], ['--seed', '0'], ['--index', '0']):
+        with pytest.raises(SystemExit):
+            parse(['run', '--model', 'comb10', *options])
+
+
+@pytest.mark.parametrize('scored', [False, True])
+def test_custom_report_one_policy_and_separate_results(monkeypatch, tmp_path, scored):
+    launcher = runpy.run_path(str(ROOT / 'scripts/workstation.py'))
+    parse, run = launcher['parse_args'], launcher['run_ood']
+    prompts = ['Plate | <right> & [test](link)', '把盘子放下。']
+    args = parse(['run', '-t', '5', '--ood', '-n', '2', '--seed', '17',
+                  '-p', prompts[0], '-p', prompts[1]] + (['--score-scene'] if scored else []))
+    loads, seen = [], []
+
+    @contextmanager
+    def service(task, folder, args):
+        loads.append(task)
+        yield task
+
+    def simulate(task, folder, args, session, *, target, pair, prompt_id):
+        assert session == task
+        seen.append((pair, prompt_id))
+        path = folder / f'prompt-{prompt_id:02d}' / str(pair) / 'head.mp4'
+        correct = prompt_id == 2
+        choice = dict(correct=correct, status='correct' if correct else 'wrong')
+        return path, dict(steps=50, success=correct if scored else None, prompt=prompts[prompt_id-1],
+                          outcome=dict(selection=choice) if scored else None)
+
+    monkeypatch.setitem(run.__globals__, 'policy', service)
+    monkeypatch.setitem(run.__globals__, 'episode', simulate)
+    run(tmp_path, args)
+    assert loads == ['comb05']
+    plan = json.loads((tmp_path / 'plan.json').read_text())
+    assert plan['prompts'] == prompts and plan['scored'] == scored
+    assert seen == [(i, p) for i in plan['indices']['comb05'] for p in (1, 2)]
+    report = (tmp_path / 'README.md').read_text()
+    assert 'Plate &#124; &#60;right&#62;' in report and '[test](link)' not in report
+    assert report.count('[视频]') == 4 and '把盘子放下。' in report
+    if scored:
+        assert 'P01 · 完成 2/2 场 · 成功 0/2（0.0%） · 选对 0/2' in report
+        assert 'P02 · 完成 2/2 场 · 成功 2/2（100.0%） · 选对 2/2' in report
+    else:
+        assert '成功' not in report and '失败' not in report and '选对' not in report
+        assert report.count('完成 2/2 场 · 未评分') == 2
+
+
+@pytest.mark.parametrize('task,target', [('comb06', 'left_shelf'), ('comb10', 'open')])
+def test_prompt_plan_scope_and_original_identity(monkeypatch, tmp_path, task, target):
+    monkeypatch.syspath_prepend(str(ROOT / 'simulation'))
+    import catalog
+    from ood_prompt import resolve
+    plan = dict(conditions={task: [target]}, indices={task: [3, 5]}, prompts=['New text', '中文'], scored=False)
+    (tmp_path / 'plan.json').write_text(json.dumps(plan))
+    monkeypatch.setattr(catalog, 'scene', lambda t, key, i: ({}, {}, 250 + i, 'Original'))
+    assert catalog.allowed(task, [target], plan) == {(i, p) for i in (253, 255) for p in plan['prompts']}
+    with pytest.raises(ValueError):
+        catalog.allowed(task, [], plan)
+    monkeypatch.setenv('SSD_VLA_WORKSTATION', '1')
+    monkeypatch.delenv('SSD_VLA_PROMPT_ID', raising=False)
+    assert resolve(tmp_path, task, target, 3, 'Original').text == 'Original'
+    monkeypatch.setenv('SSD_VLA_PROMPT_ID', '2')
+    instruction = resolve(tmp_path, task, target, 3, 'Original')
+    assert instruction.text == '中文' and not instruction.scored
+    assert instruction.root(tmp_path) == tmp_path / 'prompt-02'
+    assert instruction.metadata('Original')['original_prompt'] == 'Original'
+    for args in [(task, target, 4), (task, None, 3), ('other', target, 5)]:
+        with pytest.raises(ValueError):
+            resolve(tmp_path, *args, 'Original')
+    monkeypatch.setenv('SSD_VLA_PROMPT_ID', '0')
+    with pytest.raises(ValueError):
+        resolve(tmp_path, task, target, 3, 'Original')

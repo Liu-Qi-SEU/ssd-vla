@@ -6,6 +6,7 @@ import numpy as np
 import sapien
 import transforms3d.quaternions as quat
 from comb10 import DEFAULT_LIMIT, episode
+from ood_prompt import resolve
 from rollout_options import PREDICTION_HORIZON, action_prefixes, execution_steps, positive_int, report_progress
 from ssd_paths import RUNS
 D=RUNS/'comb10'
@@ -18,7 +19,7 @@ def compare(a,b):
 def run(task,cameras,update_wrist,out,spec,cfg):
  target=spec['target'];stack=target=='stack';pair=spec['pair'];initial=json.loads((out/'initial.json').read_text());ref=D/'ref'/f'episode_{pair:04}.json'
  import fcntl
- ref.parent.mkdir(exist_ok=True)
+ ref.parent.mkdir(parents=True,exist_ok=True)
  with ref.with_suffix('.lock').open('a') as lock:
   fcntl.flock(lock,fcntl.LOCK_EX)
   assert initial['verified'] and initial['held_proof']['both_finger_contact_steps']==125 and not initial['expert_actions']
@@ -32,8 +33,10 @@ def run(task,cameras,update_wrist,out,spec,cfg):
  assert initial['images']==reference['images'] and initial['held_arm']==case['held_arm']
  assert spec['seed']==reference['specification']['seed'] and initial['held_proof']['both_finger_contact_steps']==125
  err=max(compare(initial['state'],reference['state']),compare(initial['camera']['cameras'],reference['camera']['cameras']));print('initial_error',err,flush=True);assert err<1e-5
- spec=case['spec']
- initial.update(specification=spec,condition=condition,id_prompt=case['id_prompt'])
+ original=case['spec']['instruction']
+ instruction=resolve(RUNS,'comb10',target if condition=='paraphrase' else None,pair,original)
+ spec=dict(case['spec'],instruction=instruction.text)
+ initial.update(specification=spec,condition=condition,id_prompt=case['id_prompt'],**instruction.metadata(original))
  write(out/'initial.json',initial)
  assert os.environ['TAG']!='test'
  tag=os.environ['TAG'];calls=int(os.environ['CALLS']);test=tag=='test';scene=task.scene;robot=task.robot;js=robot.get_active_joints();links=robot.get_links();model=robot.create_pinocchio_model();source,receiver=task.cups
@@ -71,7 +74,7 @@ def run(task,cameras,update_wrist,out,spec,cfg):
  from episode_video import EpisodeVideo
  horizon=execution_steps(os.getenv('SSD_VLA_EXEC_STEPS', PREDICTION_HORIZON))
  limit=positive_int(os.getenv('SSD_VLA_MAX_STEPS', DEFAULT_LIMIT))
- custom=horizon!=PREDICTION_HORIZON or limit!=DEFAULT_LIMIT or calls not in (1,2,10)
+ custom=instruction.number is not None or horizon!=PREDICTION_HORIZON or limit!=DEFAULT_LIMIT or calls not in (1,2,10)
  chunks=0
  video=EpisodeVideo(out/'head.mp4')
  def frame():video.write(rgb(False)[0])
@@ -109,6 +112,9 @@ def run(task,cameras,update_wrist,out,spec,cfg):
         if 'cabinet_sliding_door' in names and names&fingers:
          center=door.get_root_pose().p+np.array([side*(.214*.6-opening),-.2215*.6,.1*.6]);contact|=any(np.all(abs(np.asarray(point.position)-center)<[.014,.014,.054]) for point in c.points)
       drift=float(np.linalg.norm(p.p-start));goal_met=bool(opening>=stats['min_door_opening_m'])
+     if not instruction.scored:
+      goal_met=objective=success=None
+      continue
      objective|=goal_met;success|=bool(goal_met and idle<stats['inactive_tcp_tolerance_m'] and (stack or (contact and drift<.004)))
      if success:break
     n+=1;previous=q;actual=obs();tracking.append([float(np.linalg.norm(actual[j:j+3]-row[j:j+3])) for j in (0,8)]);errors.append(max(float(np.max(abs((j.global_pose.inv()*l.get_pose()).to_transformation_matrix()-o.to_transformation_matrix()))) for j,l,o in zip(wrist,flange,offset)))
@@ -126,7 +132,8 @@ def run(task,cameras,update_wrist,out,spec,cfg):
  write(out/'trace.json',trace)
  write(out/'receipt.json',dict(spec=spec,tag=tag,calls=calls,condition=condition,
      protocol='comb10_workstation_custom_v1' if custom else frozen['protocol'],
-     scoring=frozen['scoring'],first_rgb_sha256=case['rgb_sha256'],
+     scoring=frozen['scoring'] if instruction.scored else None,first_rgb_sha256=case['rgb_sha256'],
+     **instruction.metadata(original),
      prediction_horizon=PREDICTION_HORIZON,execution_horizon=horizon,max_steps=limit,
      chunks=chunks,frames=video.frames,success=success,objective=objective,steps=n,
      peak_opening=peak,handle=contact,ik_skips=fail,mean_position_error=np.mean(tracking,axis=0).tolist(),

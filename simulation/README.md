@@ -17,7 +17,11 @@ The [scene dataset](https://www.modelscope.cn/datasets/Shuqiliu/SSD-VLA-RoboTwin
 
 ## Single-GPU demonstrations
 
-Use [the workstation menu](../deployment/WORKSTATION.md) for one fixed physical ID rollout per checkpoint or `./deploy.sh run --all --ood -n 25` for all 20 OOD conditions. The [workstation assets](workstation/README.md) include handoff data for the first 25 cases. The Comb03 knife is supplied separately. Comb01–09 use the lightweight SAPIEN controller with measured initial poses, local inverse kinematics and the three original camera sizes. The [workstation checks](workstation/success.py) track the selected scene's success criteria at each physics step after initialization. A success stops control and discards the unused part of the prediction. Comb10 uses the existing paired evaluator. The remaining integration notes refer to full benchmark evaluation.
+Use [the workstation menu](../deployment/WORKSTATION.md) for one fixed physical ID rollout per checkpoint or `./deploy.sh run --all --ood -n 25` for all 20 OOD conditions. The [workstation assets](workstation/README.md) include handoff data for the first 25 cases. The Comb03 knife is supplied separately. Comb01–09 use the lightweight SAPIEN controller with measured initial poses, local inverse kinematics and the three original camera sizes. The [workstation checks](workstation/success.py) track the selected scene's success criteria at each physics step after initialization. In scored runs, success stops control and discards the unused part of the prediction. Comb10 uses the existing paired evaluator. The remaining integration notes refer to full benchmark evaluation.
+
+### Custom workstation instructions
+
+Use `./deploy.sh run -t 10 --ood open -p 'Open the cabinet.' --index 0` to test a new instruction in a released scene. The launcher checks the original scene, records the supplied instruction separately and passes it to the policy on every prediction. Both simulation paths support the same [prompt and sampling options](../deployment/WORKSTATION.md#自定义指令). Observation-only runs continue to the control limit with `scored: false` and `success: null`. Add `--score-scene` to check the original physical goal. Keep custom prompt results separate from the released benchmark. The standalone two-terminal Comb10 commands below still use the preset instructions.
 
 ## Comb10: paired language evaluation
 
