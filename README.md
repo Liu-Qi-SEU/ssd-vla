@@ -23,7 +23,7 @@ bash install.sh
 
 This creates a dedicated `.venv-ssd`, installs CUDA PyTorch and the policy dependencies, reuses local files, and verifies the Comb10 step-10000 policy and scenes. No preinstalled torch, simulator, Conda channel, or manual patch step is required. To also start the local policy, use `bash install.sh --serve`. See the [Chinese workstation guide](deployment/README.md) for offline wheels, supported hardware, and the difference between a preflight check and a rollout.
 
-Once the first terminal prints READY, run **bash sim.sh** in a second terminal in this checkout for one Comb10 Stack cup episode. The simulator bundle targets Linux x86-64, Python 3.10 and NVIDIA Vulkan ray tracing. See the [offline instructions](deployment/README.md) if GitHub release downloads are unavailable.
+Once the first terminal prints READY, run **bash sim.sh** in a second terminal in this checkout for one Comb10 Stack cup episode. If Git works but GitHub Release downloads are blocked, use **bash sim.sh --git** instead. The simulator bundle targets Linux x86-64, Python 3.10 and NVIDIA Vulkan ray tracing. See the [offline instructions](deployment/README.md) to download separately.
 
 ## Method
 

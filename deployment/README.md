@@ -20,7 +20,17 @@ bash install.sh
 bash sim.sh
 ~~~
 
-首次从 GitHub Release 获取[仿真离线包](https://github.com/Liu-Qi-SEU/ssd-vla/releases/download/comb10-sim-v1/comb10-linux-py310-v1.tar.gz)并核验 SHA-256。若工作站不能下载附件，可由另一台机器下载后原名放到仓库根目录，执行 `bash sim.sh --offline`。无需解压。包适用于 Linux x86-64、Python 3.10 的 .venv-ssd，需要支持 Vulkan 光追的 NVIDIA 驱动。脚本创建独立的 .venv-sim，安装包内依赖，使用 third_party/comb10-v1/RoboTwin。原有 ROBOTWIN_ROOT 环境变量优先。默认使用 FFmpeg/libx264，缺失时使用 OpenCV 的 MPEG-4 编码。
+首次默认从 GitHub Release 获取[仿真离线包](https://github.com/Liu-Qi-SEU/ssd-vla/releases/download/comb10-sim-v1/comb10-linux-py310-v1.tar.gz)并核验 SHA-256。**如果公司网络只能用 Git，改用这条命令：**
+
+~~~bash
+bash sim.sh --git
+~~~
+
+脚本从[单独的 Git 仓库](https://github.com/Liu-Qi-SEU/ssd-vla-sim)下载 6 个分片，合并为仓库根目录的 `comb10-linux-py310-v1.tar.gz`（约 232 MiB），校验后自动安装并运行。不需要 Git LFS。中断后重复原命令，已完成的分片会复用。
+
+若只下载，不安装或启动仿真，可在另一台能访问 GitHub 的机器上进入更新后的项目目录，执行 `bash sim.sh --git --download-only`。将打印出的压缩包原名复制到工作站的项目根目录，执行 `bash sim.sh --offline`，无需手动解压。
+
+包适用于 Linux x86-64、Python 3.10 的 .venv-ssd，需要支持 Vulkan 光追的 NVIDIA 驱动。脚本创建独立的 .venv-sim，安装包内依赖，使用 third_party/comb10-v1/RoboTwin。原有 ROBOTWIN_ROOT 环境变量优先。默认使用 FFmpeg/libx264，缺失时使用 OpenCV 的 MPEG-4 编码。
 
 默认跑 ID 的 Stack cup.，step10000、soft2、pair 0。成功执行完一场会打印视频路径；同目录 receipt.json 的 success 表示任务是否成功。结果默认在 outputs/comb10/step10000/id/stack/calls2/pair000/。已有结果不会覆盖。下一场可用 `bash sim.sh --target open`；加 `--condition paraphrase` 选择 OOD，`--calls 1` 或 `--calls 10` 可更改推理轮数。
 
