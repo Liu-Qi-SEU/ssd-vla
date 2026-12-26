@@ -1,4 +1,4 @@
-"""Start one verified policy, run a physical episode, then release the GPU."""
+"""Run fixed ID demos or paired Comb10 OOD episodes with one policy at a time."""
 import argparse
 from contextlib import contextmanager
 from datetime import datetime
@@ -16,7 +16,8 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'simulation'))
 import catalog
-from rollout_options import PREDICTION_HORIZON, add_rollout_options
+import comb10
+from rollout_options import PREDICTION_HORIZON, add_rollout_options, run_label
 from ssd_paths import DATA, RUNS
 
 
@@ -84,14 +85,14 @@ def show_progress(proc, path):
         print()
 
 
-def episode(task, folder, args):
+@contextmanager
+def policy(task, folder, args):
     step, calls, port = args.step, args.calls, args.port
     limit = args.max_steps or catalog.scene(task)[0]['max_control_steps']
     check_port(port)
     print(f'  加载权重 step{step}  |  推理 {calls} 轮  |  每次执行 {args.execution_horizon} 步'
           f'  |  上限 {limit} 步', flush=True)
     log_path = folder / f'{task}-policy.log'
-    sim_log = folder / f'{task}-sim.log'
     env = dict(os.environ, SSD_VLA_RUNS=str(folder), SSD_VLA_ROOT=str(DATA),
                DREAM_VL_CHECKPOINT=str(DATA/'Dream-VL-7B'), HF_HUB_OFFLINE='1',
                DREAM_VLX_ROOT=os.getenv('DREAM_VLX_ROOT',str(ROOT/'third_party/Dream-VLX-SSD')))
@@ -103,12 +104,29 @@ def episode(task, folder, args):
     with log_path.open('w') as log, child(service,env,log) as proc:
         ready(proc,port,task,step)
         print('  策略已就绪，正在初始化场景和相机…', flush=True)
-        with child(sim,env,subprocess.PIPE) as sim_proc:
-            show_progress(sim_proc,sim_log)
-            if sim_proc.wait():
-                raise RuntimeError(f'仿真异常，查看 {sim_log} 和 {log_path.name}')
-    receipt, = (folder/task).rglob('receipt.json')
+        yield sim, env, limit
+
+
+def episode(task, folder, args, session, *, target=None, pair=None):
+    sim, env, limit = session
+    step, calls = args.step, args.calls
+    sim_log = folder / f'{task}-sim.log'
+    if target is not None:
+        sim = [*sim, '--condition', 'paraphrase', '--target', target, '--pair', str(pair)]
+        sim_log = folder / f'{task}-{target}-{pair:03d}-sim.log'
+    with child(sim,env,subprocess.PIPE) as sim_proc:
+        show_progress(sim_proc,sim_log)
+        if sim_proc.wait():
+            raise RuntimeError(f'仿真异常，查看 {sim_log} 和 {task}-policy.log')
+    if target is None:
+        receipt, = (folder/task).rglob('receipt.json')
+    else:
+        receipt = (folder / task / f'step{step}' / 'paraphrase' / target
+                   / run_label(args, comb10.DEFAULT_LIMIT) / f'pair{pair:03d}' / 'receipt.json')
     record = json.loads(receipt.read_text())
+    if target is not None and (record.get('condition') != 'paraphrase'
+                               or record.get('spec') != comb10.episode('paraphrase', target, pair)['spec']):
+        raise RuntimeError(f'OOD 指令或场景编号与请求不符，查看 {receipt}')
     video = receipt.with_name('head.mp4')
     if (record['tag'] != catalog.tag(task,step) or record['calls'] != calls
             or record['execution_horizon'] != args.execution_horizon or record['max_steps'] != limit
@@ -120,6 +138,43 @@ def episode(task, folder, args):
             or not video.is_file() or video.stat().st_size == 0):
         raise RuntimeError('输出与所选模型、控制参数不匹配或视频缺失。')
     return video, record
+
+
+def run_ood(folder, args):
+    targets = ('stack', 'open') if args.ood == 'both' else (args.ood,)
+    total = len(targets) * args.episodes
+    index = folder / 'README.md'
+    print(f'Comb10 OOD  |  每条指令 {args.episodes} 场，合计 {total} 场  |  结果 {index}', flush=True)
+    scores = {target: [] for target in targets}
+    with index.open('w') as report:
+        print(f'# Comb10 OOD · step{args.step} · soft{args.calls} · 每条指令 {args.episodes} 场\n', file=report)
+        for target in targets:
+            print(f'- {target} · {comb10.PROMPTS["paraphrase"][target]}', file=report)
+        print('\n| 指令 | 场景 | 结果 | 步数 | 输出 |\n| --- | ---: | --- | ---: | --- |', file=report, flush=True)
+        try:
+            with policy('comb10', folder, args) as session:
+                for pair in range(args.episodes):
+                    for pos, target in enumerate(targets, 1):
+                        number = len(targets) * pair + pos
+                        print(f'\n[{number}/{total}] {target}  |  场景 {pair}  |  '
+                              f'{comb10.PROMPTS["paraphrase"][target]}', flush=True)
+                        video, record = episode('comb10', folder, args, session, target=target, pair=pair)
+                        scores[target].append(record['success'])
+                        status = '成功' if record['success'] else '失败'
+                        path = video.relative_to(folder)
+                        print(f'| {target} | {pair} | {status} | {record["steps"]} | [视频]({path}) '
+                              f'· [记录]({path.with_name("receipt.json")}) |', file=report, flush=True)
+                        print(f'  {status}  |  {target} 累计成功 {sum(scores[target])}/{len(scores[target])}'
+                              f'  |  {video}', flush=True)
+        finally:
+            print(file=report)
+            for target, results in scores.items():
+                count = len(results)
+                score = f'{sum(results)}/{count}（{sum(results)/count:.1%}）' if count else '暂无有效结果'
+                summary = f'{target} · 完成 {count}/{args.episodes} 场 · 成功 {score}'
+                print(summary, flush=True)
+                print(f'- {summary}', file=report)
+            print(f'结果与视频索引  {index}', flush=True)
 
 
 def list_tasks():
@@ -151,15 +206,19 @@ def parse_args(argv):
     parser = argparse.ArgumentParser(prog='./deploy.sh', description='SSD-VLA 工作站闭环仿真')
     commands = parser.add_subparsers(dest='command', required=True)
     commands.add_parser('list', help='查看任务和默认场景')
-    run = commands.add_parser('run', description='单卡离线运行。每个任务生成一段闭环视频。',
+    run = commands.add_parser('run', description='单卡离线运行。默认演示固定 ID 场景，Comb10 另支持多场 OOD。',
                               help='运行所选模型', formatter_class=argparse.RawDescriptionHelpFormatter,
                               epilog="""示例
   ./deploy.sh run --task comb05
+  ./deploy.sh run -t 10 --ood stack -n 25
+  ./deploy.sh run -t 10 --ood both -n 25 -c 2
   ./deploy.sh run -t 5 -c 10 -e 8 -m 150
   ./deploy.sh run --all --calls 2 --exec 10 --max-steps 200""")
     task = run.add_mutually_exclusive_group()
     task.add_argument('-t', '--task', metavar='ID', default='menu', help='comb01–comb10 或 1–10，省略时打开菜单')
     task.add_argument('--all', action='store_true', help='依次运行十个任务')
+    run.add_argument('--ood', choices=('stack','open','both'), help='Comb10 OOD，叠杯、开柜或两条指令各测 N 场')
+    run.add_argument('-n', '--episodes', type=int, metavar='N', help='每条 OOD 指令测试的场景数，1–100，默认 1')
     add_rollout_options(run)
     run.add_argument('--step', type=int, choices=(5000,10000), default=10000,
                      help='训练权重步数，默认 10000，仅 Comb08 和 Comb10 提供 5000')
@@ -169,7 +228,15 @@ def parse_args(argv):
     if args.command == 'run':
         if not 1 <= args.port <= 65535:
             run.error('端口应在 1–65535 之间。')
+        if args.episodes is not None and not args.ood:
+            run.error('指定场数需要选择 OOD 指令，例如 -t 10 --ood stack -n 25。')
+        if args.episodes is None:
+            args.episodes = 1
+        if not 1 <= args.episodes <= 100:
+            run.error('每条 OOD 指令支持 1–100 场。')
         args.tasks = selection('all' if args.all else args.task)
+        if args.ood and args.tasks != ['comb10']:
+            run.error('工作站批量 OOD 仅支持 Comb10，请使用 -t 10。Comb01–09 目前只支持固定 ID 演示。')
         if args.step == 5000 and not set(args.tasks) <= {'comb08','comb10'}:
             run.error('只有 8 和 10 提供 step5000。')
     return args
@@ -212,6 +279,9 @@ def main():
             print('\n'.join(check_log.read_text(errors='replace').splitlines()[-5:]), file=sys.stderr)
             raise RuntimeError(f'预检失败，完整日志见 {check_log}')
         print('预检通过。', flush=True)
+        if args.ood:
+            run_ood(folder, args)
+            return 0
         index = folder/'README.md'
         index.write_text(f'# SSD-VLA · step{args.step} · 每次预测推理 {args.calls} 轮，执行前 {args.execution_horizon} 步\n\n'
                          '每个模型运行一个固定 ID 场景。任务成功时立即停止，视频校验单独记录。\n\n')
@@ -219,7 +289,8 @@ def main():
         for number, task in enumerate(tasks, 1):
             print(f'\n[{number}/{len(tasks)}] {task}  |  {catalog.CASES[task][1]}', flush=True)
             try:
-                video, record = episode(task,folder,args)
+                with policy(task,folder,args) as session:
+                    video, record = episode(task,folder,args,session)
                 link = folder / (task + '.mp4')
                 link.symlink_to(video.relative_to(folder))
                 status = '任务成功' if record['success'] else '达到步数上限，未成功'

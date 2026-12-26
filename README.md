@@ -15,7 +15,7 @@ See [the evaluation scope](docs/evaluation_scope.md) for the 17 OOD reporting gr
 
 ## Run one or all ten policies on a workstation
 
-After [installing the policy and shared simulator](deployment/README.md), stop any manually started policy and use one terminal in the repository root. The launcher checks local files, loads one policy at a time and releases the GPU after each episode. [中文使用指南与十个任务对照表](deployment/WORKSTATION.md)
+After [installing the policy and shared simulator](deployment/README.md), stop any manually started policy and use one terminal in the repository root. The launcher checks local files, loads one policy at a time and releases the GPU when it finishes that policy's episodes. [中文使用指南与十个任务对照表](deployment/WORKSTATION.md)
 
 ~~~bash
 ./deploy.sh list                       # Show the ten ID scenes
@@ -40,7 +40,17 @@ For example, run Comb05 with 10 refinement passes per prediction, execute the fi
 | `--step` | Checkpoint training step | 10000, also 5000 for Comb08 and Comb10 |
 | `--port` | Local policy port | 8988 |
 
-The same options work with the menu and `--all`. All ten tasks stop as soon as their success criteria are met, even partway through a prediction. Otherwise they run until the control limit. Open `outputs/workstation/<timestamp>/README.md` for each outcome, video, control count and prediction count. Each run checks one fixed ID scene per task. Use the [benchmark protocols](docs/evaluation_scope.md) for aggregate success rates.
+The same options work with the menu and `--all`. All ten tasks stop as soon as their success criteria are met, even partway through a prediction. Otherwise they run until the control limit. Open `outputs/workstation/<timestamp>/README.md` for each outcome and video. By default each model runs one fixed ID scene.
+
+### Comb10 OOD evaluation
+
+~~~bash
+./deploy.sh run -t 10 --ood stack -n 25       # 25 cup-stacking episodes
+./deploy.sh run -t 10 --ood open -n 25        # 25 cabinet-opening episodes
+./deploy.sh run -t 10 --ood both -n 25 -c 2   # 25 pairs, 50 episodes
+~~~
+
+Choose one command. `-n` / `--episodes` selects the first 1–100 scenes **per instruction** (default 1). The policy stays loaded while the simulator runs each episode in sequence. The report lists each video and receipt and scores the two instructions separately using completed episodes. A new invocation starts at pair 0 in a new directory. Comb01–09 currently support fixed ID demonstrations only on the workstation. See [evaluation scope](docs/evaluation_scope.md) for the checkpoint and inference settings used in the reference comparison.
 
 ## Install the Comb10 policy
 

@@ -1,5 +1,6 @@
 """Exercise the workstation CLI and observation loop without GPU or model files."""
 import hashlib
+from contextlib import contextmanager
 import io
 import json
 from pathlib import Path
@@ -30,6 +31,39 @@ def test_workstation_menu_and_batch(monkeypatch):
         with pytest.raises(SystemExit) as error:
             parse(['run', '--all', *invalid])
         assert error.value.code == 2
+
+
+def test_comb10_ood_batch_and_interruption(monkeypatch, tmp_path):
+    launcher = runpy.run_path(str(ROOT / 'scripts/workstation.py'))
+    parse, run = launcher['parse_args'], launcher['run_ood']
+    for invalid in (['--all', '--ood', 'both'], ['-t', '1', '--ood', 'open'],
+                    ['-t', '10', '-n', '25'], ['-t', '10', '--ood', 'stack', '-n', '0'],
+                    ['-t', '10', '--ood', 'stack', '-n', '101']):
+        with pytest.raises(SystemExit):
+            parse(['run', *invalid])
+    started, cases = [], []
+
+    @contextmanager
+    def service(task, folder, args):
+        started.append(task)
+        yield None
+
+    def simulate(task, folder, args, session, *, target, pair):
+        if pair == 2 and target == 'open':
+            raise RuntimeError('sim stopped')
+        cases.append((target, pair))
+        return folder / target / str(pair) / 'head.mp4', dict(steps=50, success=pair == 0)
+
+    monkeypatch.setitem(run.__globals__, 'policy', service)
+    monkeypatch.setitem(run.__globals__, 'episode', simulate)
+    with pytest.raises(RuntimeError, match='sim stopped'):
+        run(tmp_path, parse(['run', '-t', '10', '--ood', 'both', '--episodes', '25']))
+    assert started == ['comb10']
+    assert cases == [('stack', 0), ('open', 0), ('stack', 1), ('open', 1), ('stack', 2)]
+    result = (tmp_path / 'README.md').read_text()
+    assert 'stack · 完成 3/25 场 · 成功 1/3' in result
+    assert 'open · 完成 2/25 场 · 成功 1/2' in result
+    assert '[视频](stack/2/head.mp4)' in result
 
 
 @pytest.mark.parametrize('horizon,limit,success_at,observations,frames', [
