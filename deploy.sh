@@ -5,12 +5,16 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [[ ${1:-} == menu || ${1:-} == all || ${1:-} =~ ^([Cc][Oo][Mm][Bb])?[0-9]+$ ]]; then
   set -- run --task "$@"
 fi
-if [[ ${1:-} == run || ${1:-} == list ]]; then
+if [[ ${1:-} == real || ${1:-} == run || ${1:-} == list ]]; then
   cd "$ROOT"
   unset PYTHONHOME PYTHONPATH
   export PYTHONNOUSERSITE=1 USE_TF=0 TF_CPP_MIN_LOG_LEVEL=2 MKL_THREADING_LAYER=GNU
   py=.venv-ssd/bin/python
   if [[ ! -x "$py" ]]; then py=python3; fi
+  if [[ $1 == real ]]; then
+    shift
+    exec "$py" -u real_robot/cli.py "$@"
+  fi
   exec "$py" -u scripts/workstation.py "$@"
 fi
 offline=0

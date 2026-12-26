@@ -56,3 +56,18 @@ secrets*.yml
 .DS_Store
 .idea/
 .vscode/
+
+# Dual Piper X station: private calibration, observations and local reports
+/real_robot/config.json
+/real_robot/leader_grippers.json
+/real_robot/.cache/
+/real_robot/.vendor/
+/real_robot/tmp/
+/real_robot/checks/
+/real_robot/datasets/
+/real_robot/state/
+/real_robot/logs/
+/real_robot/*.capture.lock
+*.npz
+/.venv-piper/
+/SSD-VLA-Real/

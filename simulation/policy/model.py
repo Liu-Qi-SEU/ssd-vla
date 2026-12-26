@@ -134,7 +134,6 @@ class Model(ModelTemplate):
         sys.path.insert(0, str(self.dream_root))
         from dreamvla.configuration_dreamvl import DreamVLAConfig
         from dreamvla.modeling_dreamvl import DreamVLAForActionPrediction
-        from peft import PeftModel
 
         requested_device = str(cfg.get("device", "cuda:0"))
         self.device = torch.device(requested_device if torch.cuda.is_available() else "cpu")
@@ -154,31 +153,8 @@ class Model(ModelTemplate):
             local_files_only=True,
             attn_implementation=attention,
         )
-        lora_path = self.checkpoint / "lora_adapter"
-        adapter_config = json.loads((lora_path / "adapter_config.json").read_text())
-        if "visual" in (adapter_config.get("modules_to_save") or []):
-            # Match training FP32 visual weights before PEFT loads them;
-            # the forward path uses the native CUDA autocast precision.
-            base.visual.float()
-        self.model = PeftModel.from_pretrained(base, lora_path, local_files_only=True)
-        if cfg.get("fixed_visual_adapter") and "visual" in (adapter_config.get("modules_to_save") or []):
-            # The standalone server never disables or switches adapters. PEFT also
-            # registers a full original_module for that case (~2.5 GiB). Keep only
-            # the exact trained encoder that forward() selects, before moving to CUDA.
-            from peft.utils.other import ModulesToSaveWrapper
-
-            visual = base.visual
-            if (not isinstance(visual, ModulesToSaveWrapper) or visual.disable_adapters
-                    or visual.active_adapters != [self.model.active_adapter]):
-                raise RuntimeError("Expected one active, saved visual encoder for the fixed policy")
-            base.visual = visual.modules_to_save[self.model.active_adapter]
-            del visual
-            if self.device.type == "cuda":
-                # CUDA autocast runs these projections in policy precision. Store
-                # them that way once; keep normalization and rotary buffers FP32.
-                for module in base.visual.modules():
-                    if isinstance(module, (torch.nn.Linear, torch.nn.Conv3d)):
-                        module.to(dtype=self.dtype)
+        self.model = inference.load_adapter(base, self.checkpoint, self.device, self.dtype,
+                                            fixed_visual_adapter=cfg.get("fixed_visual_adapter"))
         # predict_action is a method on the wrapped Dream model, so make the
         # statistics available on that underlying model as well as the PEFT wrapper.
         base.norm_stats = norm_stats

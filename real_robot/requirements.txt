@@ -1,0 +1,7 @@
+# Device-side environment only. The policy runs in the separate workstation venv.
+lerobot==0.4.4
+piper-sdk==0.6.2
+numpy==2.2.6
+Pillow>=10
+pyrealsense2==2.58.4.10922
+h5py==3.16.0

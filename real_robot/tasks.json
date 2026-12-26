@@ -1,0 +1,37 @@
+{
+  "t1": {
+    "dataset": "native_piper_x_t1_flange_balanced40_aloha",
+    "protocol": "piper_x_t1_flange_balanced40_v1",
+    "prompts": {
+      "Pick Bottle": 40
+    },
+    "training_size": 40
+  },
+  "t2": {
+    "dataset": "native_piper_x_t2_flange_balanced48_aloha",
+    "protocol": "piper_x_t2_flange_balanced48_v1",
+    "prompts": {
+      "Place Bowl on the Shelf": 16,
+      "Place Plate in the Tray": 16,
+      "Place Plate on the Shelf": 16
+    },
+    "training_size": 48
+  },
+  "t3": {
+    "dataset": "native_piper_x_t3_flange_all50_aloha",
+    "protocol": "piper_x_t3_flange_all50_v1",
+    "prompts": {
+      "Place the knife into the holder": 10,
+      "Place the spoon into the holder": 40
+    },
+    "training_size": 50
+  },
+  "t4": {
+    "dataset": "native_piper_x_t4_flange_valid38_aloha",
+    "protocol": "piper_x_t4_flange_valid38_v1",
+    "prompts": {
+      "Stack Plate": 38
+    },
+    "training_size": 38
+  }
+}

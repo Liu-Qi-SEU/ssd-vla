@@ -1,0 +1,58 @@
+{
+  "fps": 15,
+  "width": 640,
+  "height": 480,
+  "pairs": [
+    {
+      "leader": "can_leader1",
+      "follower": "can_follower1"
+    },
+    {
+      "leader": "can_leader2",
+      "follower": "can_follower2"
+    }
+  ],
+  "cameras": {
+    "cam1": "REPLACE_VIDEO_DEVICE_cam1",
+    "cam2": "REPLACE_VIDEO_DEVICE_cam2",
+    "cam3": "REPLACE_VIDEO_DEVICE_cam3"
+  },
+  "max_relative_target": 2.0,
+  "start_alignment_tolerance": 5.0,
+  "stale_timeout_s": 0.5,
+  "realsense": {
+    "cam1": {
+      "serial": "REPLACE_cam1"
+    },
+    "cam2": {
+      "serial": "REPLACE_cam2"
+    },
+    "cam3": {
+      "serial": "REPLACE_cam3"
+    }
+  },
+  "depth": {
+    "width": 640,
+    "height": 480,
+    "format": "z16",
+    "storage": "hdf5_lzf",
+    "aligned_to_color": false
+  },
+  "teleop": {
+    "enabled": true,
+    "follow_mode": "position_velocity",
+    "sdk_speed_percent": 30,
+    "joint_speed": 20.0,
+    "joint_accel": 80.0,
+    "gripper_speed": 40.0,
+    "gripper_accel": 160.0,
+    "target_time_constant_s": 0.08,
+    "tracking_time_constant_s": 0.12,
+    "joint_following_window": 4.0
+  },
+  "control": {
+    "hz": 27,
+    "max_gap_s": 0.2,
+    "recorder_timeout_s": 0.5
+  }
+}

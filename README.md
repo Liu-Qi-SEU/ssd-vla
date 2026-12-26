@@ -1,5 +1,7 @@
 # SSD-VLA
 
+**双 Piper X 真机实验** · [工作站部署、录制回放与现场操作](real_robot/README.md) · 在仓库根目录运行 `./deploy.sh real list` 查看 T1–T4。已有仿真策略环境可以复用；真机权重、录制数据和设备配置需单独交接。
+
 **单卡工作站** · [中文操作手册](deployment/WORKSTATION.md) · [输入自己的指令](deployment/WORKSTATION.md#自定义指令) · [批量测试 ID](deployment/WORKSTATION.md#批量测试-id) · [OOD 场景表](deployment/WORKSTATION.md#ood-场景表) · [首次安装](deployment/README.md)
 
 SSD-VLA learns continuous dual-arm robot control using distributions over a vision-language model's native tokens. This repository contains the algorithm, training configurations and the simulation task implementations for Comb01–Comb10.
@@ -118,6 +120,7 @@ The source package keeps the compatibility import path `dream_robotwin`; the Pyt
 | `src/dream_robotwin/soft_feedback/` | Native-token distribution representation and runtime |
 | `src/dream_robotwin/soft_mask/` | Training, sampling, losses, and graph/simplex research variants |
 | `scripts/` | SSD-VLA training entry points |
+| [`real_robot/`](real_robot/README.md) | Dual Piper X data collection, T1–T4 policy service, offline replay and supervised MOVE_J client |
 | `configs/` | Portable backbone and method templates |
 | `tests/unit/` | Deterministic algorithm and action-contract tests |
 

@@ -1,0 +1,39 @@
+{
+  "id": "piper_x_flange_per_arm_base_adjacent_xyz_local_rotvec_v1",
+  "horizon": 25,
+  "dimension": 14,
+  "representation": "Piper X flange pose: per-arm fixed-base translation delta and local rotation vector",
+  "layout": [
+    "left_dx",
+    "left_dy",
+    "left_dz",
+    "left_local_rx",
+    "left_local_ry",
+    "left_local_rz",
+    "left_gripper_absolute",
+    "right_dx",
+    "right_dy",
+    "right_dz",
+    "right_local_rx",
+    "right_local_ry",
+    "right_local_rz",
+    "right_gripper_absolute"
+  ],
+  "delta_reference": "previous absolute EEF target; first action references observation.proprio",
+  "rotation": "shortest local-frame rotation vector, q_target = q_previous * exp(rotvec)",
+  "gripper": "normalized follower gripper command/100 in [0,1]; absolute, 1=open",
+  "normalization": "symmetric BOUNDS for 12 signed motion dimensions; absolute grippers not normalized",
+  "rlds_source_action": "same-tick commanded absolute joints FK; wire integer truncation; no temporal shift",
+  "rlds_source_state": "same-tick measured joint feedback FK; continuous inverse normalization",
+  "robotwin_target": "not a simulator contract; reconstruct Piper X flange pose in each arm base; deployment requires appropriate IK",
+  "source_schema": "piper_x_normalized_joint_feedback_and_command_flange_fk_v1",
+  "translation_frame": "each arm own fixed base; no common-world transform inferred",
+  "source_layout": "follower1/right joints+gripper then follower2/left joints+gripper",
+  "model_layout": "left/follower2 xyz+rpy+gripper then right/follower1 xyz+rpy+gripper",
+  "kinematics": "AgileX pyAgxArm d90e234ba8e408cfa964b38aa9120b3131fc9f85 piper_x flange, m and xyz Euler radians, no added TCP",
+  "camera_mapping": {
+    "cam_high": "cam3",
+    "cam_left_wrist": "cam2",
+    "cam_right_wrist": "cam1"
+  }
+}

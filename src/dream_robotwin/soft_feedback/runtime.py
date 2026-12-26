@@ -54,6 +54,10 @@ class SoftFeedbackTokenizer:
             conventions = conventions.replace(
                 'World +x=right, -x=left, +y=forward, -y=backward, +z=up, -z=down.',
                 "Translation axes use each Piper arm's own fixed SDK base frame; no common-world axis calibration is assumed.")
+        if config.get('action_contract', {}).get('id') == 'piper_x_flange_per_arm_base_adjacent_xyz_local_rotvec_v1':
+            conventions = conventions.replace(
+                'World +x=right, -x=left, +y=forward, -y=backward, +z=up, -z=down.',
+                "Translation axes use each Piper X arm's own fixed base frame; no common-world axis calibration is assumed.")
         if config.get('action_contract', {}).get('id') == 'robotwin_aloha_recorded_eef_chunk_start_xyz_rotvec_absolute_gripper':
             chunk_start_note = ('\nEvery row gives an offset from the same measured end-effector pose at the start of this chunk. '
                                 'Translations use world axes; rotations use the local axes at chunk start. '
