@@ -15,7 +15,32 @@ See [the evaluation scope](docs/evaluation_scope.md) for the 17 OOD reporting gr
 
 ## Run one or all ten policies on a workstation
 
-After installing the policy and shared simulator bundle, run `bash deploy.sh menu` from a single terminal. Stop any manually started policy first. Choose 1–10 or use `bash deploy.sh all` to produce ten closed-loop videos sequentially. See the [中文操作表](deployment/WORKSTATION.md) for the exact scenes and outputs. These are fixed ID demonstrations. Use the benchmark protocols for success rates.
+After [installing the policy and shared simulator](deployment/README.md), stop any manually started policy and use one terminal in the repository root. The launcher checks local files, loads one policy at a time and releases the GPU after each episode. [中文使用指南与十个任务对照表](deployment/WORKSTATION.md)
+
+~~~bash
+./deploy.sh list                       # Show the ten ID scenes
+./deploy.sh run                        # Choose interactively
+./deploy.sh run --task comb05          # Run a single policy
+./deploy.sh run --all                  # Run all ten sequentially
+./deploy.sh run --help                 # Show all rollout options
+~~~
+
+For example, run Comb05 with 10 refinement passes per prediction, execute the first 8 actions, then observe again. Stop after 150 controls. These two commands are equivalent.
+
+~~~bash
+./deploy.sh run --task comb05 --inference-steps 10 --exec-steps 8 --max-steps 150
+./deploy.sh run -t 5 -c 10 -e 8 -m 150
+~~~
+
+| Option | Meaning | Default |
+| --- | --- | --- |
+| `-c`, `--calls`, `--inference-steps` | Model forward passes per prediction (1–250) | 2 |
+| `-e`, `--exec-steps` | Controls to execute from each 25-step prediction (1–25) | 25 |
+| `-m`, `--max-steps` | Maximum controls per episode (positive integer) | 1,000 for Comb01, 02 and 04, otherwise 600 |
+| `--step` | Checkpoint training step | 10000, also 5000 for Comb08 and Comb10 |
+| `--port` | Local policy port | 8988 |
+
+The same options work with the menu and `--all`. The simulator discards unexecuted actions before replanning and truncates the final chunk at the step limit. Comb10 can finish earlier on success. Open `outputs/workstation/<timestamp>/README.md` for video links, control counts and prediction counts. Comb01–09 are unscored ID demonstrations. Use the [benchmark protocols](docs/evaluation_scope.md) for success rates.
 
 ## Install the Comb10 policy
 

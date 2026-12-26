@@ -44,7 +44,9 @@ bash deploy.sh --policy-only --offline --serve --port 8988
 python simulation/comb10.py --condition paraphrase --target stack --pair 0 --calls 2 --port 8988
 ~~~
 
-Use --step 5000 in both terminals for the earlier checkpoint; both default to 10000. The step is included in output paths and checked by the server. The simulator compares physical state to the distributed reference before inference. It also checks paired first frames locally. Use a new output root after changing render hardware. It writes head.mp4, a trace, model actions and receipt.json for each completed episode. A receipt is required for scoring. The 25-step action chunk is re-observed after every 25 controls, up to 600 controls. Calls are 1, 2 or 10. The standalone package has been tested on one RTX PRO 5000 Blackwell with the step-10000 policy, ID stack pair 0, two calls. Other GPUs and drivers require local verification.
+Use --step 5000 in both terminals for the earlier checkpoint; both default to 10000. The step is included in output paths and checked by the server. The simulator compares physical state to the distributed reference before inference. It also checks paired first frames locally. Use a new output root after changing render hardware. It writes head.mp4, a trace, model actions and receipt.json for each completed episode. A receipt is required for scoring. The default is 2 inference passes per 25-step prediction, with a new observation after 25 controls and at most 600 controls. Pass `-c 10 -e 8 -m 150` to the simulation command to use 10 inference passes, replan after 8 controls and stop at 150 controls or on success. The sampler supports 1–250 passes and the simulator executes 1–25 actions at a time. Runs outside the standard 1, 2 or 10 passes, 25 controls per prediction and 600-control limit use the `comb10_workstation_custom_v1` protocol. Keep them separate from benchmark results.
+
+The standalone package has been tested on one RTX PRO 5000 Blackwell with the step-10000 policy, ID stack pair 0, two calls. Other GPUs and drivers require local verification.
 
 ## Integration scope
 

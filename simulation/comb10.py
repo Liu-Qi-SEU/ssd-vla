@@ -7,8 +7,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+from rollout_options import add_rollout_options, run_label
 from ssd_paths import PROJECT_DIR, ROBOTWIN, RUNS, SCENES, check_assets
 
+DEFAULT_LIMIT = 600
 PROMPTS = {
     'id': {'stack': 'Stack cup.', 'open': 'Open cabinet.'},
     'paraphrase': {'stack': 'Put one cup inside the other.', 'open': 'Slide the cabinet door aside.'},
@@ -61,7 +63,7 @@ def main():
     parser.add_argument('--condition', choices=tuple(PROMPTS), required=True)
     parser.add_argument('--target', choices=['stack', 'open'], required=True)
     parser.add_argument('--pair', type=int, choices=range(100), metavar='0..99', required=True)
-    parser.add_argument('--calls', type=int, choices=[1, 2, 10], default=2)
+    add_rollout_options(parser)
     parser.add_argument('--step', type=int, choices=[5000, 10000], default=10000)
     parser.add_argument('--port', type=int, default=8988)
     parser.add_argument('--inspect', action='store_true', help='Print the scene without starting a simulator')
@@ -70,7 +72,8 @@ def main():
     if args.inspect:
         print(json.dumps(row['spec'], indent=2))
         return
-    out = RUNS / 'comb10' / f'step{args.step}' / args.condition / args.target / f'calls{args.calls}' / f'pair{args.pair:03d}'
+    out = (RUNS / 'comb10' / f'step{args.step}' / args.condition / args.target
+           / run_label(args, DEFAULT_LIMIT) / f'pair{args.pair:03d}')
     if (out / 'receipt.json').exists():
         parser.error(f'Receipt already exists at {out}; select another SSD_VLA_RUNS directory')
     try:
@@ -87,8 +90,11 @@ def main():
         parser.error(f'无法连接策略服务：{exc}。请确认第一终端显示 READY ssd_vla_{args.step} {args.port}。')
     finally:
         conn.close()
-    print(f'Comb10 / {row["spec"]["instruction"]} / soft{args.calls} / pair {args.pair} → {out}', flush=True)
+    limit = args.max_steps or DEFAULT_LIMIT
+    print(f'Comb10 / {row["spec"]["instruction"]} / soft{args.calls} / pair {args.pair}'
+          f' / 每次执行 {args.execution_horizon} 步 / 上限 {limit} 步 → {out}', flush=True)
     env = dict(os.environ, PORT=str(args.port), TAG=f'ssd_vla_{args.step}', CONDITION=args.condition,
+               SSD_VLA_EXEC_STEPS=str(args.execution_horizon), SSD_VLA_MAX_STEPS=str(limit),
                CALLS=str(args.calls), PYTHONPATH=os.pathsep.join([str(PROJECT_DIR), os.getenv('PYTHONPATH', '')]))
     subprocess.run([sys.executable, str(PROJECT_DIR / 'scripts/preview_stack_cup_open_cabinet_layout.py'),
                     '--held', '--episode-config', str(PROJECT_DIR / 'configs/comb10.yaml'),

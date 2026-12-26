@@ -5,30 +5,63 @@
 ```bash
 cd ~/southeast-university-project/ssd-vla
 git pull --ff-only
-bash deploy.sh menu
+./deploy.sh list
+./deploy.sh run --task comb05
 ```
 
-输入一个数字后回车。运行完一场后，终端会显示视频路径并释放显存。再次运行可以选其他模型。只在更新代码时需要 `git pull`。
+上面的命令列出任务，然后运行 Comb05。也可以只输入 `./deploy.sh run`，在菜单中输入 1–10 或 `all` 后回车。每场结束后会显示视频路径并释放显存。只在更新代码时需要 `git pull`，已有环境、权重和仿真包可以直接复用。
+
+## 调整推理和执行步数
+
+下面两行效果相同，任选一行执行。
+
+```bash
+./deploy.sh run --task comb05 --inference-steps 10 --exec-steps 8 --max-steps 150
+./deploy.sh run -t 5 -c 10 -e 8 -m 150
+```
+
+每次读取三路图像和双臂状态后，模型做 10 轮推理，给出未来 25 步动作。仿真器执行前 8 步，丢弃剩余动作，重新观测后再预测。跑满 150 步共预测 19 次，最后一次只执行 6 步。
+
+| 参数 | 作用 | 可选值 | 默认值 |
+| --- | --- | --- | --- |
+| `-t` / `--task` | 选择任务和对应权重 | `1`–`10` 或 `comb01`–`comb10` | 打开菜单 |
+| `-c` / `--inference-steps` / `--calls` | 每次预测时模型前向计算的轮数 | 1–250，常用 1、2、10 | 2 |
+| `-e` / `--exec-steps` / `--exec` | 每次预测后执行多少步再重新观测 | 1–25 | 25 |
+| `-m` / `--max-steps` | 每场累计控制步数上限 | 正整数 | Comb01、02、04 为 1000，其余为 600 |
+| `--step` | 选择训练到哪一步的权重 | 10000，Comb08 和 Comb10 另有 5000 | 10000 |
+| `--port` | 本机策略服务端口 | 1–65535 | 8988 |
+
+增大 `-c` 会增加每次预测的计算量。减小 `-e` 会更频繁地重新观测和预测。仿真控制频率为 25 Hz，150 个控制步对应约 6 秒仿真时间，实际等待时间还包括模型加载、推理和渲染。
+
+```bash
+./deploy.sh run --help                     # 查看参数
+./deploy.sh run -c 1 -e 10                 # 先设参数，再从菜单选任务
+./deploy.sh run -t 8 --step 5000           # 切换到已下载的 Comb08 补充权重
+./deploy.sh run --all -c 2 -e 10 -m 200    # 顺序运行十个任务，每个最多 200 步
+```
+
+## 十个任务
 
 | 编号 | 直接运行 | 默认场景 |
 | --- | --- | --- |
-| 1 | `bash deploy.sh 1` | 双手分别持杯和碗，把杯子放上架子 |
-| 2 | `bash deploy.sh 2` | 在可乐瓶和盘子之间选择可乐瓶并拿起 |
-| 3 | `bash deploy.sh 3` | 手持勺子，把勺子放入收纳筒 |
-| 4 | `bash deploy.sh 4` | 拿起盘上的瓶子 |
-| 5 | `bash deploy.sh 5` | 手持碗，叠到左侧的碗上 |
-| 6 | `bash deploy.sh 6` | 手持碗，放到架子上 |
-| 7 | `bash deploy.sh 7` | 打开红色抽屉 |
-| 8 | `bash deploy.sh 8` | 打开垃圾桶 |
-| 9 | `bash deploy.sh 9` | 拿起带把杯子 |
-| 10 | `bash deploy.sh 10` | 把手中的杯子叠进另一个杯子 |
+| 1 | `./deploy.sh run --task comb01` | 双手分别持杯和碗，把杯子放上架子 |
+| 2 | `./deploy.sh run --task comb02` | 在可乐瓶和盘子之间选择可乐瓶并拿起 |
+| 3 | `./deploy.sh run --task comb03` | 手持勺子，把勺子放入收纳筒 |
+| 4 | `./deploy.sh run --task comb04` | 拿起盘上的瓶子 |
+| 5 | `./deploy.sh run --task comb05` | 手持碗，叠到左侧的碗上 |
+| 6 | `./deploy.sh run --task comb06` | 手持碗，放到架子上 |
+| 7 | `./deploy.sh run --task comb07` | 打开红色抽屉 |
+| 8 | `./deploy.sh run --task comb08` | 打开垃圾桶 |
+| 9 | `./deploy.sh run --task comb09` | 拿起带把杯子 |
+| 10 | `./deploy.sh run --task comb10` | 把手中的杯子叠进另一个杯子 |
 
-**全部依次运行**用 `bash deploy.sh all`。默认每个模型选上表的一个 ID 条件，取场景索引 0、step10000、soft2。程序先离线校验所选权重、基座与场景。随后依次启动模型、运行仿真、校验 MP4、停止本次服务。每次只加载一套模型。可按 Ctrl+C 中止。
+**全部依次运行**用 `./deploy.sh run --all`。默认每个模型选上表的一个 ID 条件，取场景索引 0、step10000、soft2。程序先离线校验所选权重、基座与场景。随后依次启动模型、运行仿真、校验 MP4、停止本次服务。每次只加载一套模型。可按 Ctrl+C 中止。原先的 `bash deploy.sh 5`、`menu` 和 `all` 入口仍可使用。
 
-- 想换推理轮数可用 `bash deploy.sh 5 --calls 10`，支持 1、2、10。
-- 已下载补充权重时可用 `bash deploy.sh 8 --step 5000`，仅 8 和 10 提供该步数。
+## 查看结果
+
 - 输出在 `outputs/workstation/日期-时间-微秒/`。打开该目录的 `README.md` 查看视频和记录，也可直接打开 `comb01.mp4` 等。顶层 MP4 是链接，单独拷贝可用 `cp -L`。每次使用新目录，保留已有结果。
-- 如果某个模型运行异常，看本次目录的 `combNN-policy.log` 和终端错误。修复后只重跑该编号即可。遇到端口占用，先检查之前手动启动的服务。
+- 每场的 `receipt.json` 记录推理轮数 `calls`、预测长度 `prediction_horizon`、每次执行上限 `execution_horizon`、全场上限 `max_steps`、实际步数 `steps` 和预测次数 `chunks`。原始动作日志保留每次预测的完整 25 步，实际执行以轨迹和记录为准。
+- 如果出现异常，查看本次目录的 `preflight.log`、`combNN-policy.log` 和 `combNN-sim.log`。修复后只重跑该编号即可。遇到端口占用，先检查之前手动启动的服务。
 
 ## 测试范围
 

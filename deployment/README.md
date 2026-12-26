@@ -1,6 +1,6 @@
 # SSD-VLA 工作站安装
 
-**已经跑通 Comb10 的工作站**可直接看[十个模型的中文操作表](WORKSTATION.md)。先关闭之前的策略进程，更新代码，再用 `bash deploy.sh menu` 选择编号。
+**已经跑通 Comb10 的工作站**可直接看[十个模型的中文操作表](WORKSTATION.md)。先关闭之前的策略进程，更新代码，再用 `./deploy.sh list` 查看场景。运行 `./deploy.sh run --task comb05` 可直接测试 Comb05。用 `./deploy.sh run -t 5 -c 10 -e 8 -m 150` 指定每次推理 10 轮、执行 8 步、全场最多 150 步。单终端入口会自行启停策略服务。
 
 适用于 Linux x86-64、Python 3.10–3.12 和已装 NVIDIA 驱动的工作站。以下命令均在已有的 `ssd-vla` 仓库根目录执行（这里能看到 `README.md` 和 `deploy.sh`）。旧版仓库先执行一次 `git pull --ff-only`。
 
@@ -36,7 +36,13 @@ bash sim.sh --git
 
 包适用于 Linux x86-64、Python 3.10 的 .venv-ssd，需要支持 Vulkan 光追的 NVIDIA 驱动。脚本创建独立的 .venv-sim，安装包内依赖，使用 third_party/comb10-v1/RoboTwin。原有 ROBOTWIN_ROOT 环境变量优先。默认使用 FFmpeg/libx264，缺失时使用 OpenCV 的 MPEG-4 编码。
 
-默认跑 ID 的 Stack cup.，step10000、soft2、pair 0。成功执行完一场会打印视频路径；同目录 receipt.json 的 success 表示任务是否成功。结果默认在 outputs/comb10/step10000/id/stack/calls2/pair000/。已有结果不会覆盖。下一场可用 `bash sim.sh --target open`；加 `--condition paraphrase` 选择 OOD，`--calls 1` 或 `--calls 10` 可更改推理轮数。
+默认跑 ID 的 Stack cup.，step10000、soft2、pair 0。成功执行完一场会打印视频路径；同目录 receipt.json 的 success 表示任务是否成功。结果默认在 outputs/comb10/step10000/id/stack/calls2/pair000/。已有结果不会覆盖。下一场可用 `bash sim.sh --target open`；加 `--condition paraphrase` 选择 OOD，推理与执行参数加在第二个终端的仿真命令上。
+
+```bash
+bash sim.sh --offline --target open --condition paraphrase --pair 0 -c 10 -e 8 -m 150
+```
+
+以上命令使用 Comb10 的开柜 OOD 指令，每次预测推理 10 轮、执行前 8 步，最多 150 步。成功会提前结束。可选范围和默认值见[参数表](WORKSTATION.md#调整推理和执行步数)。自定义执行长度或上限会使用独立的输出目录，例如 `calls10-exec8-max150`。
 
 ## 已有模型或公司内网
 

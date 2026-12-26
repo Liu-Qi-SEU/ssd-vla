@@ -11,6 +11,7 @@ from pathlib import Path
 
 import argparse
 import catalog
+from rollout_options import MAX_CALLS
 from ssd_paths import DATA, RUNS, ROBOTWIN, PROJECT_DIR
 
 parser = argparse.ArgumentParser(description=__doc__)
@@ -61,8 +62,8 @@ class Endpoint(BaseHTTPRequestHandler):
             if v['tag'] != tag:
                 raise ValueError('Client and policy task or step differ')
             instr = v["prompt"]
-            n = int(v["calls"])
-            if (v['seed'], instr) not in allowed or n not in (1, 2, 10):
+            n = v["calls"]
+            if (v['seed'], instr) not in allowed or type(n) is not int or not 1 <= n <= MAX_CALLS:
                 raise ValueError('Request outside the selected workstation conditions')
             if len(rgb) != expected:
                 raise ValueError('Incorrect camera sizes')

@@ -87,8 +87,17 @@ def apply_dream_patch(repo_root: Path, backend: Path) -> None:
 
 
 def parse_args() -> argparse.Namespace:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.epilog = '单卡闭环演示请使用 bash deploy.sh menu、bash deploy.sh 1 或 bash deploy.sh all。'
+    p = argparse.ArgumentParser(prog='./deploy.sh', usage='%(prog)s {list,run} [选项] 或 %(prog)s [部署选项]',
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        description="""SSD-VLA  |  单卡闭环仿真
+
+  ./deploy.sh list                         查看任务
+  ./deploy.sh run                          交互选择
+  ./deploy.sh run --task comb05            运行指定任务
+  ./deploy.sh run --all                    顺序运行十个任务
+  ./deploy.sh run --help                   查看推理、执行和总步数参数
+
+以下选项用于环境预检、下载和单独启动策略服务。""")
     p.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parents[1])
     p.add_argument("--task", choices=TASKS + ("all",), default="comb10")
     p.add_argument("--step", type=int, choices=(5000, 10000), default=10000)

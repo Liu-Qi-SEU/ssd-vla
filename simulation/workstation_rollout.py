@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 
 import catalog
+from rollout_options import PREDICTION_HORIZON, action_prefixes, add_rollout_options, report_progress, run_label
 from scripts.episode_video import EpisodeVideo
 from ssd_paths import RUNS
 
@@ -32,7 +33,9 @@ def rollout(args):
         raise RuntimeError(f'模型不匹配。需要 {tag}，当前服务为 {info.get("tag")}')
     from workstation.world import World
     world = World(args.task)
-    out = RUNS / args.task / f'step{args.step}' / 'workstation' / f'calls{args.calls}'
+    default_limit = world.doc['max_control_steps']
+    limit = args.max_steps or default_limit
+    out = RUNS / args.task / f'step{args.step}' / 'workstation' / run_label(args, default_limit)
     out.mkdir(parents=True, exist_ok=True)
     if (out / 'receipt.json').exists():
         raise FileExistsError(f'已有完整视频，请设置新的 SSD_VLA_RUNS。{out}')
@@ -40,13 +43,13 @@ def rollout(args):
     height, width, _ = catalog.image_shapes(args.task)[0]
     initial = world.snapshot()
     video = EpisodeVideo(out/'head.mp4', (width,height))
-    limit = world.doc['max_control_steps']
     steps = chunks = 0
     try:
         with (out/'actions.jsonl').open('w') as log, (out/'trace.jsonl').open('w') as trace:
-            while steps < limit:
+            for count in action_prefixes(limit, args.execution_horizon):
                 frames = world.rgb(True)
-                video.write(frames[0])
+                if steps % 5 == 0:
+                    video.write(frames[0])
                 rgb = b''.join(frame.tobytes() for frame in frames)
                 header = dict(tag=tag, prompt=world.prompt, seed=world.seed, chunk=chunks,
                               calls=args.calls, state=world.state())
@@ -56,18 +59,20 @@ def rollout(args):
                         or answer['native']['checkpoint'] != info['checkpoint']):
                     raise ValueError('Policy response does not match the scene observation')
                 actions = np.asarray(answer['output'])
-                if actions.shape != (25,16) or not np.isfinite(actions).all():
+                if actions.shape != (PREDICTION_HORIZON,16) or not np.isfinite(actions).all():
                     raise ValueError('Malformed action chunk')
                 log.write(json.dumps(answer, allow_nan=False)+'\n')
                 log.flush()
                 chunks += 1
-                for action in actions:
+                for i, action in enumerate(actions[:count], 1):
                     world.control(action)
                     steps += 1
                     trace.write(json.dumps(world.snapshot(),allow_nan=False)+'\n')
-                    if steps % 5 == 0 and steps % 25:
+                    # A boundary frame is captured by the next observation or the final image.
+                    if steps % 5 == 0 and i < count:
                         video.write(world.rgb(False)[0])
                 print(f'{args.task} {steps}/{limit}  IK skips {world.skips}', flush=True)
+                report_progress(steps, limit, chunks)
             video.write(world.rgb(False)[0])
     finally:
         video.close()
@@ -76,7 +81,8 @@ def rollout(args):
                    checkpoint=info['checkpoint'], calls=args.calls, condition=world.doc['name'],
                    index=0, seed=world.seed, prompt=world.prompt, initial=initial,
                    initial_drift_m=world.initial_drift, final=world.snapshot(),
-                   steps=steps, chunks=chunks, frames=video.frames)
+                   prediction_horizon=PREDICTION_HORIZON, execution_horizon=args.execution_horizon,
+                   max_steps=limit, steps=steps, chunks=chunks, frames=video.frames)
     tmp = out/'receipt.tmp'
     tmp.write_text(json.dumps(receipt, indent=2, allow_nan=False)+'\n')
     tmp.replace(out/'receipt.json')
@@ -86,7 +92,7 @@ def rollout(args):
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--task', choices=list(catalog.CASES)[:-1], required=True)
-    ap.add_argument('--calls', type=int, choices=(1,2,10), default=2)
+    add_rollout_options(ap)
     ap.add_argument('--port', type=int, default=8988)
     ap.add_argument('--step', type=int, choices=(5000,10000), default=10000)
     rollout(ap.parse_args())

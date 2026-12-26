@@ -1,19 +1,21 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Keep the original positional shortcuts as aliases for the named CLI.
 if [[ ${1:-} == menu || ${1:-} == all || ${1:-} =~ ^([Cc][Oo][Mm][Bb])?[0-9]+$ ]]; then
+  set -- run --task "$@"
+fi
+if [[ ${1:-} == run || ${1:-} == list ]]; then
   cd "$ROOT"
   unset PYTHONHOME PYTHONPATH
   export PYTHONNOUSERSITE=1 USE_TF=0 TF_CPP_MIN_LOG_LEVEL=2 MKL_THREADING_LAYER=GNU
-  if [[ ! -x .venv-ssd/bin/python ]]; then
-    echo '请先安装策略环境，运行 bash install.sh --offline --policy-only' >&2
-    exit 2
-  fi
-  exec .venv-ssd/bin/python -u scripts/workstation.py "$@"
+  py=.venv-ssd/bin/python
+  if [[ ! -x "$py" ]]; then py=python3; fi
+  exec "$py" -u scripts/workstation.py "$@"
 fi
 offline=0
 for arg in "$@"; do
-  if [[ "$arg" == --offline || "$arg" == --help ]]; then offline=1; fi
+  if [[ "$arg" == --offline || "$arg" == --help || "$arg" == -h ]]; then offline=1; fi
 done
 if [[ -n "${SSD_VLA_PYTHON:-}" ]]; then
   py="$SSD_VLA_PYTHON"
