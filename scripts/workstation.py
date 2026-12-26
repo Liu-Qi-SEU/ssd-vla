@@ -384,7 +384,7 @@ def parse_args(argv):
     cases = run.add_mutually_exclusive_group()
     cases.add_argument('--seed', type=int, metavar='S', help='指定 OOD 抽样种子，同一条件内无放回抽样')
     cases.add_argument('--index', type=int, metavar='I', help='指定一个 OOD 场景编号，从 0 开始，需 -n 1')
-    run.add_argument('--dry-run', action='store_true', help='预览 OOD 场次、场景和指令，不加载模型或启动仿真')
+    run.add_argument('--dry-run', action='store_true', help='校验 OOD 初态和所需餐刀文件，预览场次和指令，不加载模型或启动仿真')
     add_rollout_options(run)
     run.add_argument('--step', type=int, choices=(5000,10000), default=10000,
                      help='训练权重步数，默认 10000，仅 Comb08 和 Comb10 提供 5000')
@@ -446,6 +446,9 @@ def main():
     if not tasks:
         return 0
     if args.dry_run:
+        validate_ood(args)
+        if 'exclude_blue' in args.conditions.get('comb03', ()):
+            print('Comb03 exclude_blue 餐刀文件校验通过（9/9）。')
         preview(args)
         return 0
     if not (ROOT / '.venv-ssd/bin/python').exists():

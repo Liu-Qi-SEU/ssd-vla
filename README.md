@@ -67,7 +67,7 @@ The same options work with the menu and `--all`. Scored episodes stop on success
 
 ### OOD evaluation for all ten models
 
-**Before running all conditions**, place the separate `comb03-knife.tar.gz` next to `deploy.sh` or provide the nine verified knife files in the scene overlay. Only Comb03 `exclude_blue` requires them. See [asset setup](simulation/workstation/README.md) and the [full condition table](deployment/WORKSTATION.md#ood-场景表).
+The [Comb03 knife meshes](simulation/workstation/comb03-knife/NOTICE.md) now ship with Git. On an existing workstation, run `git pull --ff-only` once. To verify all nine files against the installed scene dataset without loading a model, run `./deploy.sh run -t 3 --ood exclude_blue --dry-run`. See the [full condition table](deployment/WORKSTATION.md#ood-场景表).
 
 ~~~bash
 ./deploy.sh run --all --ood -n 25 -c 2       # 20 conditions × 25 episodes = 500
@@ -133,7 +133,7 @@ python scripts/download.py --simulation --task comb10
 python simulation/comb10.py --condition paraphrase --target stack --pair 0 --inspect
 ~~~
 
-The scene overlay complements the upstream RoboTwin installation. See sources.json in the downloaded folder for the base assets and the separately required Comb03 knife. The scripts use data/ by default. Use --root and set SSD_VLA_ROOT to the same absolute directory to relocate it.
+The scene overlay complements the upstream RoboTwin installation. The downloaded `sources.json` lists the base assets and the expected hashes of the Comb03 knife meshes included in this repository. The scripts use data/ by default. Use --root and set SSD_VLA_ROOT to the same absolute directory to relocate it.
 
 Use clean external checkouts for the following commands. The patch adds the SSD-VLA training, recorded-EEF data and checkpoint interfaces to the pinned Dream-VLX source. Apply it once. Install the dependencies of both upstream projects in the policy environment.
 

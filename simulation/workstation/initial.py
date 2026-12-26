@@ -13,19 +13,31 @@ CUTLERY = 'assets/custom_tasks/task3_held_cutlery_bowl_holder/assets'
 
 @lru_cache(maxsize=1)
 def knife_root():
-    """Use the user's own verified files or import the nine members of an offline kit."""
-    expected = json.loads((SCENES / 'sources.json').read_text())['knife_external']['processed_files']
+    """Verify the bundled meshes against the scene release, with legacy offline fallbacks."""
     names = ['knife.glb', *(f'knife_collision_{i}.ply' for i in range(8))]
-    digests = {name: expected[f'{CUTLERY}/{name}'] for name in names}
+    manifest = SCENES / 'sources.json'
+    try:
+        expected = json.loads(manifest.read_text())['knife_external']['processed_files']
+        digests = {name: expected[f'{CUTLERY}/{name}'] for name in names}
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise ValueError(f'无法读取 Comb03 餐刀校验清单 {manifest}，请检查 SSD-VLA-RoboTwin 场景数据。') from exc
+
+    def invalid_files(root):
+        return [name for name, sha in digests.items() if not (root / name).is_file()
+                or hashlib.sha256((root / name).read_bytes()).hexdigest() != sha]
+
+    bundled = REPO / 'simulation/workstation/comb03-knife'
+    problems = invalid_files(bundled)
+    if not problems:
+        return bundled
     dest = REPO / 'third_party/comb03-knife'
     for root in (SCENES / CUTLERY, dest):
-        if all((root / n).is_file() and hashlib.sha256((root / n).read_bytes()).hexdigest() == sha
-               for n, sha in digests.items()):
+        if not invalid_files(root):
             return root
     kit = REPO / 'comb03-knife.tar.gz'
     if not kit.is_file():
-        raise ValueError(f'Comb03 exclude_blue 需要独立餐刀资产。请将 comb03-knife.tar.gz 放在 {REPO}，'
-                         '详见 deployment/WORKSTATION.md。')
+        raise ValueError(f'Comb03 exclude_blue 餐刀文件缺失或校验失败（{bundled}）{", ".join(problems)}。'
+                         '请在仓库根目录执行 git pull --ff-only，仍有问题请查看 deployment/WORKSTATION.md。')
     with tarfile.open(kit, 'r:gz') as archive:
         files = {}
         for member in archive:

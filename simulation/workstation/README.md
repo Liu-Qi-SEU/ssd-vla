@@ -6,15 +6,17 @@ Comb01, 05 and 06 use ALOHA inverse kinematics to recover joint positions from t
 
 Comb03 uses the recorded joint positions. The fork uses recorded drive targets. The wide-holder knife scene uses its measured handoff and closed active gripper. Comb02 reads the measured transforms and Comb04 constructs both bottles using the two recorded yaws and verifies support, framing and visibility. Comb07–09 use the released drawer, bin and mug/bottle layouts. The index in a receipt is the position in the released case list. Source dataset indices may differ.
 
-## Separate Comb03 knife asset
+## Comb03 knife asset
 
-The `exclude_blue` condition uses the original RoboCasa/Objaverse `knife_4` asset. The scene release lists its provenance in `SSD-VLA-RoboTwin/sources.json` under `knife_external`. The processed meshes are distributed separately from this repository. Supply `knife.glb` and `knife_collision_0.ply` through `knife_collision_7.ply` in `SSD-VLA-RoboTwin/assets/custom_tasks/task3_held_cutlery_bowl_holder/assets/`. Alternatively, place `comb03-knife.tar.gz` at the repository root. The launcher verifies each member against `processed_files` and stores the verified copies in `third_party/comb03-knife/` before loading a model. An existing set of processed files can be packed for an offline workstation by running this command in the directory containing the meshes.
+The `exclude_blue` condition uses the [RoboCasa knife](comb03-knife/NOTICE.md). Git includes `knife.glb` and eight collision meshes in [comb03-knife](comb03-knife/). The launcher checks all nine SHA256 hashes against `knife_external.processed_files` in the installed `SSD-VLA-RoboTwin/sources.json` before loading the first model. To verify the files and preview a scene without a GPU, run this from the repository root.
 
 ~~~bash
-tar -czf comb03-knife.tar.gz knife.glb knife_collision_{0..7}.ply
+./deploy.sh run -t 3 --ood exclude_blue --dry-run
 ~~~
 
-Other conditions, including `./deploy.sh run -t 3 --ood fork -n 25`, work without this asset.
+For older offline installations, the launcher can also use a complete verified set in `SSD-VLA-RoboTwin/assets/custom_tasks/task3_held_cutlery_bowl_holder/assets/` or `third_party/comb03-knife/`. It still accepts a legacy `comb03-knife.tar.gz` at the repository root when no verified directory is available. Other conditions, including `fork`, skip the knife check.
+
+## Shared workstation assets
 
 The [object subset](objects) contains 13 unmodified visual or collision meshes from [RoboTwin2.0](https://huggingface.co/datasets/TianxingChen/RoboTwin2.0/tree/3dc3b798668feb99ac61cc9086d84cbcc3d79186), from objects.zip. The bowl, plate, tray, holder, display stand and board are used alongside the SSD-VLA overlay. See [the upstream notice](objects/LICENSE) and [file digests](objects/SHA256SUMS). The shared offline kit provides the ALOHA robot, cup and simulation wheels.
 

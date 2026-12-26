@@ -288,6 +288,38 @@ def test_spatial_target_and_historical_violations(monkeypatch):
         assert outcome.success == (violation is None)
 
 
+def test_comb03_dry_run_checks_git_meshes_without_offline_kit(monkeypatch, tmp_path, capsys):
+    import shutil
+    launcher = runpy.run_path(str(ROOT / 'scripts/workstation.py'))
+    from workstation import initial
+
+    relative = Path('simulation/workstation/comb03-knife')
+    local = shutil.copytree(ROOT / relative, tmp_path / relative)
+    hashes = (local / 'SHA256SUMS').read_text().splitlines()
+    expected = {f'{initial.CUTLERY}/{name}': sha for sha, name in (line.split() for line in hashes)}
+    assert len(expected) == 9
+    (tmp_path / 'sources.json').write_text(json.dumps(dict(knife_external=dict(processed_files=expected))))
+    monkeypatch.setattr(initial, 'SCENES', tmp_path)
+    monkeypatch.setattr(initial, 'REPO', tmp_path)
+    monkeypatch.setattr(sys, 'argv', ['workstation.py', 'run', '-t', '3', '--ood', 'exclude_blue', '--dry-run'])
+    row = dict(target='knife', seed=1, initial_qpos=[], actual=dict(objects={}, supports={}), holder_horizontal_scale=1)
+    monkeypatch.setattr(launcher['catalog'], 'scene', lambda *args: (dict(split='OOD', comb=3), row, 1, 'Test.'))
+    initial.knife_root.cache_clear()
+    try:
+        assert launcher['main']() == 0
+        assert '餐刀文件校验通过（9/9）' in capsys.readouterr().out
+        assert initial.knife_root() == local
+        assert not (tmp_path / 'third_party').exists()
+        initial.knife_root.cache_clear()
+        (local / 'knife_collision_7.ply').write_bytes(b'corrupt')
+        (local / 'knife.glb').unlink()
+        with pytest.raises(ValueError, match=r'knife.glb.*knife_collision_7.ply.*git pull'):
+            launcher['main']()
+        assert '校验通过' not in capsys.readouterr().out
+    finally:
+        initial.knife_root.cache_clear()
+
+
 def test_external_knife_is_checked_before_model_load(monkeypatch, tmp_path):
     import io
     import tarfile
@@ -301,7 +333,7 @@ def test_external_knife_is_checked_before_model_load(monkeypatch, tmp_path):
     (tmp_path / 'sources.json').write_text(json.dumps(dict(knife_external=dict(processed_files=expected))))
     initial.knife_root.cache_clear()
     try:
-        with pytest.raises(ValueError, match='comb03-knife.tar.gz'):
+        with pytest.raises(ValueError, match='git pull --ff-only'):
             initial.knife_root()
         for data in (b'bad!', b'mesh'):
             with tarfile.open(tmp_path / 'comb03-knife.tar.gz', 'w:gz') as archive:

@@ -1,2 +1,4 @@
 # Blank context lines in unified diffs must keep the leading space.
 integrations/*.patch -whitespace
+simulation/workstation/comb03-knife/*.glb binary
+simulation/workstation/comb03-knife/*.ply binary
