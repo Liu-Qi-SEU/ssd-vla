@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Standalone Comb10 rollout. The policy runs in another terminal.
+# Standalone rollout. The policy runs in another terminal.
 set -Eeuo pipefail
 cd "$(dirname "$0")"
 unset PYTHONPATH PYTHONHOME DISPLAY WAYLAND_DISPLAY
@@ -15,6 +15,7 @@ url=https://github.com/Liu-Qi-SEU/ssd-vla/releases/download/comb10-sim-v1/comb10
 kit=third_party/comb10-v1
 py=.venv-sim/bin/python
 policy=.venv-ssd/bin/python
+task=comb10
 transport=release
 download_only=0
 while (( $# )); do
@@ -23,6 +24,7 @@ while (( $# )); do
       if [[ $transport != release ]]; then echo '请只选 --git 或 --offline。' >&2; exit 2; fi
       transport=${1#--} ;;
     --download-only) download_only=1 ;;
+    --task) task=${2:?请指定 comb01 到 comb10}; shift ;;
     *) break ;;
   esac
   shift
@@ -78,7 +80,7 @@ if [[ ! -d "$kit" || $download_only == 1 ]]; then
   tar -xzf "$archive" -C "$tmp"
   mv -T "$tmp" "$kit"
 fi
-echo '[2/3] 检查独立的 Comb10 仿真环境。'
+echo '[2/3] 检查独立仿真环境。'
 if [[ ! -e .venv-sim ]]; then "$policy" -m venv .venv-sim; fi
 if [[ ! -f .venv-sim/pyvenv.cfg || ! -x "$py" ]]; then
   echo '.venv-sim 不是有效的虚拟环境，请移走后重试。' >&2; exit 2
@@ -89,5 +91,8 @@ if [[ ! -f ".venv-sim/$digest" ]]; then
   touch ".venv-sim/$digest"
 fi
 export ROBOTWIN_ROOT="${ROBOTWIN_ROOT:-$PWD/$kit/RoboTwin}"
-echo '[3/3] 检查策略服务并运行 Comb10。'
+echo "[3/3] 检查策略服务并运行 $task。"
+if [[ "$task" != comb10 ]]; then
+  exec "$py" simulation/workstation_rollout.py --task "$task" "$@"
+fi
 exec "$py" simulation/comb10.py --condition id --target stack --pair 0 "$@"

@@ -1,5 +1,7 @@
 # SSD-VLA 工作站安装
 
+**已经跑通 Comb10 的工作站**可直接看[十个模型的中文操作表](WORKSTATION.md)。先关闭之前的策略进程，更新代码，再用 `bash deploy.sh menu` 选择编号。
+
 适用于 Linux x86-64、Python 3.10–3.12 和已装 NVIDIA 驱动的工作站。以下命令均在已有的 `ssd-vla` 仓库根目录执行（这里能看到 `README.md` 和 `deploy.sh`）。旧版仓库先执行一次 `git pull --ff-only`。
 
 ~~~bash

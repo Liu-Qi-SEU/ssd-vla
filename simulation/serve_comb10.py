@@ -1,4 +1,4 @@
-"""One local-only serial endpoint per Comb10 checkpoint. Native models and action decoders."""
+"""One local-only serial endpoint per SSD-VLA checkpoint. Native models and action decoders."""
 
 import fcntl
 import hashlib
@@ -10,23 +10,28 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import argparse
-from comb10 import allowed_requests
+import catalog
 from ssd_paths import DATA, RUNS, ROBOTWIN, PROJECT_DIR
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--port', type=int, default=8988)
 parser.add_argument('--step', type=int, choices=[5000, 10000], default=10000)
+parser.add_argument('--task', choices=catalog.CASES, default='comb10')
 args = parser.parse_args()
+if args.step == 5000 and args.task not in ('comb08', 'comb10'):
+    parser.error('step5000 只发布 Comb08 和 Comb10')
 port = args.port
-tag = f'ssd_vla_{args.step}'
-cp = DATA / f'SSD-VLA-Comb/comb10/step{args.step}'
-job = RUNS / f'comb10/step{args.step}/policy'
+tag = catalog.tag(args.task, args.step)
+cp = DATA / f'SSD-VLA-Comb/{args.task}/step{args.step}'
+job = RUNS / f'{args.task}/step{args.step}/policy'
 job.mkdir(parents=True, exist_ok=True)
 log = job / 'actions.jsonl'
 lock = (job / 'lock').open('a')
 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-key, = json.loads((cp / 'dataset_statistics.json').read_text())
-allowed = allowed_requests()
+# Comb01 also stores twelve component datasets. Use the aggregate training
+# key recorded by the action codec, just as in the original evaluation.
+key = json.loads((cp / 'soft_feedback.json').read_text())['method']['dataset_name']
+allowed = catalog.allowed(args.task)
 import numpy as np
 sys.path[:0] = [str(ROBOTWIN), str(PROJECT_DIR.parent / 'src')]
 from policy.model import Model
@@ -41,22 +46,32 @@ class Endpoint(BaseHTTPRequestHandler):
         self.wfile.write(buf)
 
     def do_GET(self):
-        self.reply(200, dict(tag=tag,pid=os.getpid(),checkpoint=str(cp)))
+        self.reply(200, dict(tag=tag, task=args.task, step=args.step, pid=os.getpid(), checkpoint=str(cp)))
 
     def do_POST(self):
         try:
             size = int(self.headers["Content-Length"])
-            assert 691200 < size < 700000
+            shapes = catalog.image_shapes(args.task)
+            expected = sum(int(np.prod(s)) for s in shapes)
+            if not expected < size < expected + 8192:
+                raise ValueError('Invalid observation size')
             raw = self.rfile.read(size)
             header, rgb = raw.split(b"\n", 1)
             v = json.loads(header)
             if v['tag'] != tag:
-                raise ValueError('Client and policy checkpoint steps differ')
+                raise ValueError('Client and policy task or step differ')
             instr = v["prompt"]
             n = int(v["calls"])
             if (v['seed'], instr) not in allowed or n not in (1, 2, 10):
-                raise ValueError('Request outside the released Comb10 conditions')
-            imgs = np.frombuffer(rgb, np.uint8).reshape(3, 240, 320, 3)
+                raise ValueError('Request outside the selected workstation conditions')
+            if len(rgb) != expected:
+                raise ValueError('Incorrect camera sizes')
+            imgs = []
+            offset = 0
+            for shape in shapes:
+                image = np.frombuffer(rgb, np.uint8, int(np.prod(shape)), offset).reshape(shape)
+                imgs.append(image)
+                offset += image.nbytes
             x = np.asarray(v["state"], np.float32)
             assert x.shape == (16,) and np.isfinite(x).all()
             obs = dict(

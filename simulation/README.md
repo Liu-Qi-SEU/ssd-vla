@@ -15,6 +15,10 @@ The [scene dataset](https://www.modelscope.cn/datasets/Shuqiliu/SSD-VLA-RoboTwin
 | 09 | Single mug/bottle | Select the handled drinking vessel in an opposite-side two-object scene |
 | 10 | Held cup, stack or open a sliding cabinet | Two paraphrases: one per goal |
 
+## Single-GPU demonstrations
+
+Use [the workstation menu](../deployment/WORKSTATION.md) for one fixed physical ID rollout per checkpoint. Comb01–09 use the lightweight SAPIEN controller with measured initial poses, local inverse kinematics, and the three original camera sizes. They are unscored demonstrations. Comb10 uses the existing paired evaluator. The remaining integration notes refer to full benchmark evaluation.
+
 ## Comb10: paired language evaluation
 
 The final setup uses the direct handle push (v5). Training has 50 paired layouts and 100 demonstrations. Evaluation has 100 different seed pairs, 1040000 through 1040099. Per pair the scene and arm assignment are fixed across all four cases. The held arm stacks; the free arm opens the cabinet while the held cup stays still. These 400 records comprise 200 ID and 200 OOD inputs.
@@ -46,5 +50,5 @@ Use --step 5000 in both terminals for the earlier checkpoint; both default to 10
 
 - configs/ contains scene settings. Expand ROBOTWIN_ROOT and SSD_VLA_ROOT in the YAML before passing it to a runtime. The six Comb01 templates retain layout-specific placement clearances.
 - custom_tasks/ contains task logic and success criteria. robotwin_overlay/envs/ contains extra task implementations for a separate RoboTwin checkout. The upstream software and assets remain external. For Comb03, see sources.json in the scene dataset for the separately required knife mesh and collision files.
-- scripts/evaluation/ contains native episode and scoring modules, not a cluster scheduler. Comb01–09 still require local integration for simulator paths, task-specific initialization (including held-object planning), camera setup and policy transport. The scenario JSON files are not the internal worker YAML; do not pass them directly to the worker scripts. No executable pickle caches are distributed.
+- scripts/evaluation/ contains native episode and scoring modules, not a cluster scheduler. Full multi-scene benchmarking for Comb01–09 still requires local integration for simulator paths, task-specific initialization (including held-object planning), camera setup and policy transport. The scenario JSON files are not the internal worker YAML; do not pass them directly to the worker scripts. No executable pickle caches are distributed.
 - policy/model.py provides the SSD-VLA XPolicyLab adapter. Use the unnorm_key matching the selected checkpoint. Legacy serialized names are retained for compatibility.

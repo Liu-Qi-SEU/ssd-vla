@@ -1,0 +1,7 @@
+# Workstation scene sources
+
+The launcher selects index 0 from the ID conditions in [catalog.py](../catalog.py). For Comb01, 03, 05 and 06, [initial.json](initial.json) stores the recorded handoff at the start of policy control. Joint positions for Comb01, 05 and 06 were recovered from the measured end-effector poses with ALOHA inverse kinematics. Comb03 uses its measured joint positions and drive targets. Comb02 and 04 use measured object transforms. Other scenes use the released input records directly. The snapshots contain no action sequences.
+
+The [object subset](objects) contains 13 unmodified visual or collision meshes from [RoboTwin2.0](https://huggingface.co/datasets/TianxingChen/RoboTwin2.0/tree/3dc3b798668feb99ac61cc9086d84cbcc3d79186), from objects.zip. The bowl, plate, tray, holder, display stand and board are used alongside the SSD-VLA overlay. See [the upstream notice](objects/LICENSE) and [file digests](objects/SHA256SUMS). The shared offline kit provides the ALOHA robot, cup and simulation wheels.
+
+The demos retain the corresponding camera sizes and model action representation. The lightweight controller uses local IK at 25 Hz and 250 Hz physics. It skips an arm pose if the IK result is invalid or the motion jumps too far. Results can differ from the native planner-based benchmark. See the [workstation instructions](../../deployment/WORKSTATION.md) for output fields.

@@ -88,6 +88,7 @@ def apply_dream_patch(repo_root: Path, backend: Path) -> None:
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.epilog = '单卡闭环演示请使用 bash deploy.sh menu、bash deploy.sh 1 或 bash deploy.sh all。'
     p.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parents[1])
     p.add_argument("--task", choices=TASKS + ("all",), default="comb10")
     p.add_argument("--step", type=int, choices=(5000, 10000), default=10000)
@@ -98,7 +99,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--download", action="store_true", help="download missing ModelScope files and pinned repos")
     p.add_argument("--offline", action="store_true", help="never access the network")
     p.add_argument("--check", action="store_true", help="verify environment, dependencies and hashes")
-    p.add_argument("--serve", action="store_true", help="start Comb10 policy service after checks")
+    p.add_argument("--serve", action="store_true", help="start the selected policy service after checks")
     p.add_argument("--port", type=int, default=8988)
     p.add_argument("--policy-only", action="store_true", help="do not require RoboTwin/XPolicyLab")
     p.add_argument("--no-gpu", action="store_true", help="allow --check without an NVIDIA GPU")
@@ -175,17 +176,20 @@ def check_policy(paths: dict[str, Path], tasks: list[str], step: int) -> None:
         from dream_robotwin.soft_mask.sampling import sample_actions
         from dream_robotwin.soft_feedback.runtime import load_codec
         from policy.model import Model, inference
-        from comb10 import allowed_requests
+        import catalog
 
         inference.projector_class(paths['dream'] / 'vla')
         images = inference.prepare_images([np.zeros((240, 320, 3), dtype=np.uint8)] * 3)
-        if 'comb10' in tasks:
-            allowed_requests()
         for task in tasks:
+            catalog.allowed(task)
+            _, _, _, instruction = catalog.scene(task)
             cp = paths['data'] / 'SSD-VLA-Comb' / task / f'step{step}'
             processor = inference.processor(cp)
             codec = load_codec(processor.tokenizer, cp, backbone=paths['data'] / 'Dream-VL-7B')
-            prompt = processor.apply_chat_template(codec.messages('Stack cup.', 3), tokenize=False,
+            stats = json.loads((cp / 'dataset_statistics.json').read_text())
+            if stats[codec.config['dataset_name']]['action'] != codec.config['action_bounds']:
+                raise ValueError(f'{task} 的动作归一化与权重不匹配')
+            prompt = processor.apply_chat_template(codec.messages(instruction, 3), tokenize=False,
                                                    add_generation_prompt=True)
             batch = processor(text=[prompt], images=images, padding=True, return_tensors='pt')
             if len(batch['image_grid_thw']) != 3:
@@ -243,8 +247,8 @@ def main() -> int:
     paths = resolve(args)
     tasks = list(TASKS if args.task == "all" else (args.task,))
     check_python()
-    if args.serve and (args.no_gpu or args.task != "comb10"):
-        raise DeployError("策略服务入口需要 CUDA，且只支持 Comb10")
+    if args.serve and (args.no_gpu or args.task == "all"):
+        raise DeployError("策略服务需要 CUDA，每次请选择一个 Comb。")
     if args.offline:
         os.environ.update(GIT_NO_LAZY_FETCH='1', GIT_LFS_SKIP_SMUDGE='1', GIT_ALLOW_PROTOCOL='file')
     sys.path.insert(0, str(paths['repo'] / 'src'))
@@ -255,19 +259,19 @@ def main() -> int:
     base = paths['data'] / 'Dream-VL-7B'
     if (base / '.git').exists():
         existing_or_clone(base, '', BASE_REV, offline=args.offline or not args.download)
-    print('正在逐文件校验模型及场景（约 20 GB / Comb10）…', flush=True)
+    print('正在逐文件校验模型及场景…', flush=True)
     download(paths, args)
     print('正在验证推理依赖、三路图像处理器及动作编码…', flush=True)
     check_policy(paths, tasks, args.step)
     receipt = write_receipt(paths, args, gpu, tasks)
     print(f"SSD-VLA 预检通过（未加载策略权重）：{receipt}", flush=True)
-    if not args.serve and not args.no_gpu and args.task == 'comb10':
-        print(f"启动本机策略服务：bash deploy.sh --offline --policy-only --serve --step {args.step}")
+    if not args.serve and not args.no_gpu and args.task != 'all' and not os.getenv('SSD_VLA_WORKSTATION'):
+        print(f"启动本机策略服务：bash deploy.sh --offline --policy-only --serve --task {args.task} --step {args.step}")
     if args.serve:
         env = dict(os.environ)
         env.update({"DREAM_VL_CHECKPOINT": str(base), "SSD_VLA_ROOT": str(paths["data"]), "ROBOTWIN_ROOT": str(paths["robotwin"]), "DREAM_VLX_ROOT": str(paths["dream"]), "SSD_VLA_SOFTMASK_ROOT": str(paths["softmask"])})
         service = paths["repo"] / "simulation" / "serve_comb10.py"
-        os.execve(sys.executable, [sys.executable, str(service), "--port", str(args.port), "--step", str(args.step)], env)
+        os.execve(sys.executable, [sys.executable, str(service), "--task", args.task, "--port", str(args.port), "--step", str(args.step)], env)
     return 0
 
 

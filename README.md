@@ -13,6 +13,10 @@ The model and trajectory repositories are populated incrementally. The main pack
 
 See [the evaluation scope](docs/evaluation_scope.md) for the 17 OOD reporting groups and metric definitions, and [the simulation guide](simulation/README.md) for task definitions, the final Comb10 prompts and paired evaluation, and the current integration limits.
 
+## Run one or all ten policies on a workstation
+
+After installing the policy and shared simulator bundle, run `bash deploy.sh menu` from a single terminal. Stop any manually started policy first. Choose 1–10 or use `bash deploy.sh all` to produce ten closed-loop videos sequentially. See the [中文操作表](deployment/WORKSTATION.md) for the exact scenes and outputs. These are fixed ID demonstrations. Use the benchmark protocols for success rates.
+
 ## Install the Comb10 policy
 
 From the repository root on Linux x86-64 with NVIDIA drivers and Python 3.10–3.12:

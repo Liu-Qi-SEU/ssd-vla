@@ -1,0 +1,92 @@
+"""One real closed-loop workstation demonstration, separate from benchmark scores."""
+import argparse
+import hashlib
+import http.client
+import json
+from pathlib import Path
+
+import numpy as np
+
+import catalog
+from scripts.episode_video import EpisodeVideo
+from ssd_paths import RUNS
+
+
+def request(port, method, payload=None):
+    conn = http.client.HTTPConnection('127.0.0.1', port, timeout=300)
+    try:
+        conn.request(method, '/', payload)
+        response = conn.getresponse()
+        data = json.load(response)
+        if response.status != 200:
+            raise RuntimeError(data)
+        return data
+    finally:
+        conn.close()
+
+
+def rollout(args):
+    tag = catalog.tag(args.task, args.step)
+    info = request(args.port, 'GET')
+    if info.get('tag') != tag or info.get('task') != args.task:
+        raise RuntimeError(f'模型不匹配。需要 {tag}，当前服务为 {info.get("tag")}')
+    from workstation.world import World
+    world = World(args.task)
+    out = RUNS / args.task / f'step{args.step}' / 'workstation' / f'calls{args.calls}'
+    out.mkdir(parents=True, exist_ok=True)
+    if (out / 'receipt.json').exists():
+        raise FileExistsError(f'已有完整视频，请设置新的 SSD_VLA_RUNS。{out}')
+    print(f'{args.task} / {world.prompt} / soft{args.calls} → {out}', flush=True)
+    height, width, _ = catalog.image_shapes(args.task)[0]
+    initial = world.snapshot()
+    video = EpisodeVideo(out/'head.mp4', (width,height))
+    limit = world.doc['max_control_steps']
+    steps = chunks = 0
+    try:
+        with (out/'actions.jsonl').open('w') as log, (out/'trace.jsonl').open('w') as trace:
+            while steps < limit:
+                frames = world.rgb(True)
+                video.write(frames[0])
+                rgb = b''.join(frame.tobytes() for frame in frames)
+                header = dict(tag=tag, prompt=world.prompt, seed=world.seed, chunk=chunks,
+                              calls=args.calls, state=world.state())
+                answer = request(args.port, 'POST', json.dumps(header).encode()+b'\n'+rgb)
+                if (answer['tag'] != tag or answer['request'] != header
+                        or answer['sha256'] != hashlib.sha256(rgb).hexdigest()
+                        or answer['native']['checkpoint'] != info['checkpoint']):
+                    raise ValueError('Policy response does not match the scene observation')
+                actions = np.asarray(answer['output'])
+                if actions.shape != (25,16) or not np.isfinite(actions).all():
+                    raise ValueError('Malformed action chunk')
+                log.write(json.dumps(answer, allow_nan=False)+'\n')
+                log.flush()
+                chunks += 1
+                for action in actions:
+                    world.control(action)
+                    steps += 1
+                    trace.write(json.dumps(world.snapshot(),allow_nan=False)+'\n')
+                    if steps % 5 == 0 and steps % 25:
+                        video.write(world.rgb(False)[0])
+                print(f'{args.task} {steps}/{limit}  IK skips {world.skips}', flush=True)
+            video.write(world.rgb(False)[0])
+    finally:
+        video.close()
+    video.verify()
+    receipt = dict(mode='workstation_closed_loop_v1', scored=False, task=args.task, tag=tag,
+                   checkpoint=info['checkpoint'], calls=args.calls, condition=world.doc['name'],
+                   index=0, seed=world.seed, prompt=world.prompt, initial=initial,
+                   initial_drift_m=world.initial_drift, final=world.snapshot(),
+                   steps=steps, chunks=chunks, frames=video.frames)
+    tmp = out/'receipt.tmp'
+    tmp.write_text(json.dumps(receipt, indent=2, allow_nan=False)+'\n')
+    tmp.replace(out/'receipt.json')
+    print(f'闭环演示已完成，视频保存在 {out / "head.mp4"}')
+
+
+if __name__ == '__main__':
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument('--task', choices=list(catalog.CASES)[:-1], required=True)
+    ap.add_argument('--calls', type=int, choices=(1,2,10), default=2)
+    ap.add_argument('--port', type=int, default=8988)
+    ap.add_argument('--step', type=int, choices=(5000,10000), default=10000)
+    rollout(ap.parse_args())
